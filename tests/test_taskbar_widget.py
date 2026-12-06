@@ -135,6 +135,64 @@ def test_taskbar_overlay_adapts_to_primary_and_notification_bounds():
     assert expanded_tray[0] + expanded_tray[2] <= primary[0] - widget.TASKBAR_PRIMARY_GAP
 
 
+def test_left_side_position_uses_the_leftmost_free_region():
+    """Left placement starts after the taskbar margin, not before the Start button."""
+    position = widget._taskbar_overlay_position(
+        (0, 1032, 1920, 1080),
+        460,
+        desired_width=300,
+        primary_bounds=(850, 1032, 1100, 1080),
+        side="left",
+    )
+
+    assert position == (12, 1032, 300, 48)
+
+
+def test_taskbar_keeps_the_two_most_urgent_providers():
+    """With more providers than lines, only the most constrained two stay."""
+    view = TrackerView(
+        providers=(
+            _provider("a", "A", (_window("session", "5H", 90),)),
+            _provider("b", "B", (_window("session", "5H", 20),)),
+            _provider("c", "C", (_window("session", "5H", 60),)),
+        ),
+        compact_text="",
+        token_totals={},
+    )
+
+    columns = widget._render_taskbar_columns(view, {}, max_providers=2)
+
+    assert [column.name for column in columns] == ["B", "C"]
+
+
+def test_taskbar_row_keeps_provider_order_when_space_is_tight(monkeypatch):
+    monkeypatch.setattr(widget, "_measure_taskbar_text", lambda text, _size: len(text))
+    columns = (
+        widget.TaskbarColumn("ChatGPT", (255, 255, 255), ("5H 100%", "W 99%")),
+        widget.TaskbarColumn("OpenCode Go", (255, 255, 255), ("5H 75%", "W 72%", "M 86%")),
+    )
+
+    full, full_width = widget._taskbar_row_layout(columns)
+    compact, compact_width = widget._taskbar_row_layout(columns, full_width - 1)
+    names, names_width = widget._taskbar_row_layout(columns, 13)
+
+    assert [text for text, _ in full] == ["ChatGPT  5H 100% · W 99%", "OpenCode Go  5H 75% · W 72% · M 86%"]
+    assert [text for text, _ in compact] == ["ChatGPT  5H 100% · W 99%", "OpenCode Go  5H 75% · W 72%"]
+    assert [text for text, _ in names] == ["ChatGPT", "OpenCode Go"]
+    assert names_width < compact_width < full_width
+
+    blocks = widget._taskbar_row_blocks(columns, 120, 48, "left")
+    assert [block[0] for block in blocks] == ["ChatGPT", "5H 100% · W 99%", "OpenCode Go", "5H 75% · W 72% · M 86%"]
+    assert blocks[0][3] == 8 and blocks[2][3] == 24
+    assert blocks[0][2] == blocks[2][2]
+    assert blocks[1][2] == blocks[3][2]
+    third = columns + (widget.TaskbarColumn("Third", (255, 255, 255), ("5H 50%",)),)
+    blocks = widget._taskbar_row_blocks(third, 200, 48, "left")
+    assert blocks[4][3] == blocks[0][3]
+    assert blocks[4][2] >= blocks[1][2] + blocks[1][4] + widget.TASKBAR_PROVIDER_GAP
+    assert blocks[4][2] >= blocks[3][2] + blocks[3][4] + widget.TASKBAR_PROVIDER_GAP
+
+
 def test_horizontal_position_keeps_fixed_reserve_without_notification_area():
     """Explorer transitions retain a 230 px tray reserve on the right."""
     assert widget._taskbar_overlay_position(
@@ -772,8 +830,8 @@ def test_render_segments_preserve_compact_provider_text_order():
     assert segments[-1].gap_after == 0
 
 
-def test_render_segments_drop_hidden_providers_from_taskbar_text():
-    """Antigravity stays out of the taskbar readout even when its data is loaded."""
+def test_render_segments_include_antigravity_from_the_cli():
+    """AGY CLI buckets are visible once the provider is enabled."""
     view = TrackerView(
         providers=(
             _provider("agy", "Antigravity", (_window("session", "5H", 91),)),
@@ -785,8 +843,16 @@ def test_render_segments_drop_hidden_providers_from_taskbar_text():
 
     segments = widget._render_segments(view, {})
 
-    assert "Antigravity" not in "".join(segment.text for segment in segments)
-    assert [segment.text for segment in segments] == ["Codex", "46%", "W"]
+    assert "Antigravity" in "".join(segment.text for segment in segments)
+    assert [segment.text for segment in segments] == [
+        "Antigravity",
+        "91%",
+        "5H",
+        "│",
+        "Codex",
+        "46%",
+        "W",
+    ]
 
 
 def test_render_segments_shows_openai_spend_instead_of_a_dash():
@@ -1804,8 +1870,8 @@ def _openai_provider() -> ProviderView:
     )
 
 
-def test_flyout_hides_antigravity_and_shows_the_openai_spend():
-    """The dashboard drops Antigravity rows and renders credit spend instead."""
+def test_flyout_shows_antigravity_and_the_openai_spend():
+    """The dashboard includes AGY CLI rows alongside credit spend."""
     view = TrackerView(
         providers=(
             _provider("agy", "Antigravity", (_window("session", "5H", 91),)),
@@ -1817,7 +1883,7 @@ def test_flyout_hides_antigravity_and_shows_the_openai_spend():
 
     texts = [line.text for line in widget._build_flyout_lines(view, {}, startup_enabled=False)]
 
-    assert not any("Antigravity" in text for text in texts)
+    assert any("Antigravity" in text for text in texts)
     assert any(text.startswith("Used $6.39") for text in texts)
 
 

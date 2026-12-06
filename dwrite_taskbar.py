@@ -207,7 +207,13 @@ class TaskbarTextRenderer:
             "SetLineSpacing",
         )
 
-    def _layout(self, lines: tuple[str, ...], width: float, height: float):
+    def _layout(
+        self,
+        lines: tuple[str, ...],
+        width: float,
+        height: float,
+        font_size: float | None = None,
+    ):
         text = "\n".join(lines)
         layout = ctypes.c_void_p()
         _check(
@@ -232,11 +238,27 @@ class TaskbarTextRenderer:
             ),
             "CreateTextLayout",
         )
+        if font_size is not None:
+            try:
+                set_size = _method(
+                    layout,
+                    35,
+                    HRESULT,
+                    FLOAT,
+                    DWRITE_TEXT_RANGE,
+                )
+                set_size(
+                    layout,
+                    ctypes.c_float(font_size),
+                    DWRITE_TEXT_RANGE(0, len(text.encode("utf-16-le")) // 2),
+                )
+            except Exception:
+                logger.debug("Could not set the compact taskbar font size", exc_info=True)
         return layout
 
-    def measure(self, lines: tuple[str, ...]) -> int:
+    def measure(self, lines: tuple[str, ...], font_size: float | None = None) -> int:
         """Width of the widest rendered line, including trailing bearings."""
-        layout = self._layout(lines, 10_000.0, 1_000.0)
+        layout = self._layout(lines, 10_000.0, 1_000.0, font_size)
         try:
             metrics = DWRITE_TEXT_METRICS()
             _check(
@@ -276,6 +298,137 @@ class TaskbarTextRenderer:
         )
         return brush
 
+    def render_blocks(
+        self,
+        hdc: int,
+        blocks: tuple[tuple[str, tuple[tuple[int, int, tuple[int, int, int]], ...], int, int, int], ...],
+        width: int,
+        height: int,
+        background: tuple[int, int, int],
+        text_color: tuple[int, int, int] = (255, 255, 255),
+        line_height: float = LINE_HEIGHT,
+        font_size: float | None = None,
+    ) -> bool:
+        """Draw positioned single-line blocks, each with its own name ranges."""
+        target = ctypes.c_void_p()
+        base_brush = ctypes.c_void_p()
+        try:
+            properties = D2D1_RENDER_TARGET_PROPERTIES(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                0.0,
+                0.0,
+                D2D1_RENDER_TARGET_USAGE_NONE,
+                D2D1_FEATURE_LEVEL_DEFAULT,
+            )
+            _check(
+                _method(
+                    self._d2d,
+                    16,
+                    HRESULT,
+                    ctypes.POINTER(D2D1_RENDER_TARGET_PROPERTIES),
+                    ctypes.POINTER(ctypes.c_void_p),
+                )(self._d2d, ctypes.byref(properties), ctypes.byref(target)),
+                "CreateDCRenderTarget",
+            )
+            rect = wintypes.RECT(0, 0, width, height)
+            _check(
+                _method(target, 57, HRESULT, HDC, ctypes.POINTER(wintypes.RECT))(
+                    target, hdc, ctypes.byref(rect)
+                ),
+                "BindDC",
+            )
+            _method(target, 51, None, FLOAT, FLOAT)(
+                target, ctypes.c_float(96.0), ctypes.c_float(96.0)
+            )
+            _method(target, 48, None)(target)  # BeginDraw
+            _method(target, 34, None, ctypes.c_int)(
+                target, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            )
+            color = D2D1_COLOR_F(
+                background[0] / 255.0,
+                background[1] / 255.0,
+                background[2] / 255.0,
+                1.0,
+            )
+            _method(target, 47, None, ctypes.POINTER(D2D1_COLOR_F))(
+                target, ctypes.byref(color)
+            )
+            base_brush = self._brush(target, text_color)
+            _check(
+                _method(self._format, 3, HRESULT, ctypes.c_int)(self._format, 0),
+                "SetTextAlignment",
+            )
+            _check(
+                _method(self._format, 10, HRESULT, ctypes.c_int, FLOAT, FLOAT)(
+                    self._format,
+                    DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                    ctypes.c_float(line_height),
+                    ctypes.c_float(BASELINE),
+                ),
+                "SetLineSpacing",
+            )
+            for text, ranges, block_x, block_y, block_width in blocks:
+                layout = self._layout(
+                    (text,),
+                    float(max(1, block_width + 2)),
+                    float(height),
+                    font_size,
+                )
+                brushes: list[ctypes.c_void_p] = []
+                try:
+                    for start, length, name_color in ranges:
+                        if length <= 0 or name_color == text_color:
+                            continue
+                        brush = self._brush(target, name_color)
+                        brushes.append(brush)
+                        try:
+                            set_effect = _method(
+                                layout,
+                                38,
+                                HRESULT,
+                                ctypes.c_void_p,
+                                DWRITE_TEXT_RANGE,
+                            )
+                            set_effect(
+                                layout,
+                                brush,
+                                DWRITE_TEXT_RANGE(start, length),
+                            )
+                        except Exception:
+                            logger.debug(
+                                "Could not apply per-name text colour", exc_info=True
+                            )
+                    _method(
+                        target,
+                        28,
+                        None,
+                        D2D1_POINT_2F,
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                        ctypes.c_int,
+                    )(
+                        target,
+                        D2D1_POINT_2F(float(block_x), float(block_y) + 2.0),
+                        layout,
+                        base_brush,
+                        0,
+                    )
+                finally:
+                    for brush in brushes:
+                        _release(brush.value or 0)
+                    _release(layout.value or 0)
+            _check(
+                _method(target, 49, HRESULT, ctypes.c_void_p, ctypes.c_void_p)(
+                    target, None, None
+                ),
+                "EndDraw",
+            )
+            return True
+        finally:
+            _release(base_brush.value or 0)
+            _release(target.value or 0)
+
     def render(
         self,
         hdc: int,
@@ -286,8 +439,28 @@ class TaskbarTextRenderer:
         origin_y: float,
         right_margin: int,
         text_color: tuple[int, int, int] = (255, 255, 255),
+        alignment: str = "right",
+        line_height: float = LINE_HEIGHT,
     ) -> bool:
         texts = tuple(line[0] for line in lines)
+        text_alignment = (
+            DWRITE_TEXT_ALIGNMENT_TRAILING if alignment == "right" else 0
+        )
+        _check(
+            _method(self._format, 3, HRESULT, ctypes.c_int)(
+                self._format, text_alignment
+            ),
+            "SetTextAlignment",
+        )
+        _check(
+            _method(self._format, 10, HRESULT, ctypes.c_int, FLOAT, FLOAT)(
+                self._format,
+                DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                ctypes.c_float(line_height),
+                ctypes.c_float(BASELINE),
+            ),
+            "SetLineSpacing",
+        )
         layout = self._layout(texts, float(width), float(height))
         target = ctypes.c_void_p()
         brushes: list[ctypes.c_void_p] = []
@@ -336,8 +509,10 @@ class TaskbarTextRenderer:
             base_brush = self._brush(target, text_color)
             brushes.append(base_brush)
             offset = 0
-            for text, name_length, name_color in lines:
-                if name_length > 0 and name_color != text_color:
+            for text, ranges in lines:
+                for start, length, name_color in ranges:
+                    if length <= 0 or name_color == text_color:
+                        continue
                     name_brush = self._brush(target, name_color)
                     brushes.append(name_brush)
                     try:
@@ -351,11 +526,12 @@ class TaskbarTextRenderer:
                         set_effect(
                             layout,
                             name_brush,
-                            DWRITE_TEXT_RANGE(offset, name_length),
+                            DWRITE_TEXT_RANGE(offset + start, length),
                         )
                     except Exception:
                         logger.debug("Could not apply per-name text colour", exc_info=True)
                 offset += len(text.encode("utf-16-le")) // 2 + 1
+            origin_x = float(right_margin) if alignment == "left" else float(-right_margin)
             _method(
                 target,
                 28,
@@ -366,7 +542,7 @@ class TaskbarTextRenderer:
                 ctypes.c_int,
             )(
                 target,
-                D2D1_POINT_2F(float(-right_margin), float(origin_y)),
+                D2D1_POINT_2F(origin_x, float(origin_y)),
                 layout,
                 base_brush,
                 0,

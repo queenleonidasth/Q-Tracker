@@ -8,6 +8,7 @@ import time
 from dataclasses import replace
 from typing import Any, Callable, Mapping, Optional
 
+import agy_cli_client
 from codex_usage import CodexUsageScanner
 from quota_models import (
     FetchStatus,
@@ -352,7 +353,7 @@ def get_service() -> UsageService:
         _service = UsageService(
             get_store(),
             {
-                "agy": AgyQuotaSource(),
+                "agy": AgyQuotaSource(fetch_cli=agy_cli_client.fetch_usage),
                 "codex": CodexQuotaSource(),
                 "opencode_go": OpenCodeGoQuotaSource(),
                 # Gemini and OpenAI Platform are intentionally omitted.

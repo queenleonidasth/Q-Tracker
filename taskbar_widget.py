@@ -133,7 +133,8 @@ FLYOUT_CORNER_RADIUS = 14
 FLYOUT_USE_ACRYLIC = False
 # Providers kept out of every readout surface: the taskbar overlay and the
 # hover dashboard alike.
-HIDDEN_PROVIDER_IDS = frozenset({"agy"})
+HIDDEN_PROVIDER_IDS = frozenset()
+TASKBAR_PROVIDER_PRIORITY = {"codex": 0, "opencode_go": 1, "agy": 2}
 OPENAI_BILLING_URL = "https://platform.openai.com/settings/organization/billing/overview"
 OPENCODE_CONSOLE_URL = "https://opencode.ai/console"
 FLYOUT_ACTION_HEIGHT = 32
@@ -580,14 +581,14 @@ class RenderSegment:
 
 
 @dataclass(frozen=True, slots=True)
-class TaskbarLine:
+class TaskbarColumn:
     name: str
-    detail: str
     name_color: tuple[int, int, int]
+    lines: tuple[str, ...]
 
-    @property
-    def text(self) -> str:
-        return f"{self.name} — {self.detail}" if self.name else self.detail
+
+TASKBAR_PROVIDER_GAP = 16
+TASKBAR_ROW_FONT_SIZE = 12.2
 
 
 _runtime: Optional[_Runtime] = None
@@ -748,6 +749,7 @@ def _taskbar_overlay_position(
     notification_bounds: Optional[tuple[int, int, int, int]] = None,
     desired_width: Optional[int] = None,
     primary_bounds: Optional[tuple[int, int, int, int]] = None,
+    side: str = "right",
 ) -> Optional[tuple[int, int, int, int]]:
     left, top, right, bottom = taskbar_bounds
     taskbar_width = right - left
@@ -793,14 +795,16 @@ def _taskbar_overlay_position(
             regions.append((safe_left, safe_right))
 
         full_width_regions = [region for region in regions if region[1] - region[0] >= width]
-        region_left, region_right = (
-            full_width_regions[0]
-            if full_width_regions
-            else max(regions, key=lambda region: region[1] - region[0])
-        )
+        if full_width_regions:
+            if side == "left":
+                region_left, region_right = min(full_width_regions, key=lambda region: region[0])
+            else:
+                region_left, region_right = max(full_width_regions, key=lambda region: region[1])
+        else:
+            region_left, region_right = max(regions, key=lambda region: region[1] - region[0])
         available_width = max(1, region_right - region_left)
         width = min(width, available_width)
-        x = region_right - width
+        x = region_left if side == "left" else region_right - width
         return x, top, width, taskbar_height
     width = taskbar_width
     height = min(180, max(60, taskbar_height - 150))
@@ -1247,12 +1251,14 @@ def _reposition(hwnd: HWND) -> bool:
         and getattr(_runtime, "last_notification_taskbar_bounds", None) == taskbar_bounds
     ):
         notification_bounds = getattr(_runtime, "last_notification_bounds", None)
+    side = "right" if str(display.get("taskbar_side", "right")).lower() == "right" else "left"
     position = _taskbar_overlay_position(
         taskbar_bounds,
         configured_width,
         notification_bounds=notification_bounds,
         desired_width=full_needed,
         primary_bounds=_taskbar_primary_controls_bounds(taskbar),
+        side=side,
     )
     if position is None:
         logger.debug("_reposition: no valid taskbar position yet")
@@ -1305,10 +1311,10 @@ def _segment_font(segment: RenderSegment) -> HANDLE:
     return _font_cache.get(name, segment.size or base_size, segment.weight)
 
 
-def _taskbar_font() -> HANDLE:
+def _taskbar_font(size: int = TASKBAR_FONT_SIZE) -> HANDLE:
     return _font_cache.get(
         TASKBAR_FONT_FAMILY,
-        TASKBAR_FONT_SIZE,
+        size,
         FW_NORMAL,
         CLEARTYPE_QUALITY,
     )
@@ -1455,12 +1461,11 @@ def _taskbar_window_map() -> dict[str, tuple[str, ...]]:
     return mapping if isinstance(mapping, dict) else {}
 
 
-def _taskbar_provider_line(
+def _taskbar_provider_column(
     provider: Any,
     provider_styles: dict[str, dict[str, Any]],
-    include_countdown: bool,
     taskbar_window_map: dict[str, tuple[str, ...]],
-) -> TaskbarLine:
+) -> TaskbarColumn:
     style = provider_styles.get(provider.provider_id, {})
     name = str(style.get("display_name") or provider.display_name or provider.provider_id.title())
     accent = _color_tuple(style.get("color", "#E8C98C"))
@@ -1470,73 +1475,141 @@ def _taskbar_provider_line(
         provider, preferred_ids=taskbar_window_map.get(provider.provider_id)
     )
     if windows:
-        parts: list[str] = []
-        for window in windows:
-            part = f"{window.remaining_percent:.0f}% {window.short_label}"
-            if include_countdown and window.severity != "normal":
-                suffix = countdown_suffix(window.reset_in)
-                if suffix:
-                    part += f" {suffix}"
-            parts.append(part)
-        return TaskbarLine(name, " · ".join(parts), accent)
-    spend = billing_spend_text(provider.billing)
-    return TaskbarLine(name, spend or "—", accent)
+        lines = tuple(
+            f"{window.short_label.removeprefix('Gem ') if provider.provider_id == 'agy' else window.short_label} {window.remaining_percent:.0f}%"
+            for window in windows
+        )
+    else:
+        spend = billing_spend_text(provider.billing)
+        lines = (spend or "—",)
+    return TaskbarColumn(name, accent, lines)
 
 
-def _render_taskbar_lines(
+def _provider_urgency(provider: Any) -> float:
+    """Lower is more urgent: errors first, then the lowest remaining window."""
+    if provider.status not in ("ok", ""):
+        return -1.0
+    values = [window.remaining_percent for window in provider.windows]
+    return min(values) if values else 100.0
+
+
+def _render_taskbar_columns(
     view: TrackerView,
     provider_styles: dict[str, dict[str, Any]],
-    include_countdown: bool = True,
     taskbar_window_map: Optional[dict[str, tuple[str, ...]]] = None,
-) -> tuple[TaskbarLine, ...]:
-    """Two native-clock-style lines: one provider readout per line."""
+    max_providers: int = 3,
+) -> tuple[TaskbarColumn, ...]:
+    """Select the providers and quota details for the taskbar row."""
     visible = tuple(
         provider for provider in view.providers if provider.provider_id not in HIDDEN_PROVIDER_IDS
     )
     if not visible:
-        return (TaskbarLine("Q-Tracker", "waiting for data", (255, 255, 255)),)
+        return (TaskbarColumn("Q-Tracker", (255, 255, 255), ("waiting for data",)),)
+    limit = max(1, min(3, int(max_providers)))
+    if len(visible) > limit:
+        ranked = sorted(
+            visible,
+            key=lambda provider: (
+                _provider_urgency(provider),
+                TASKBAR_PROVIDER_PRIORITY.get(provider.provider_id, 5),
+            ),
+        )
+        keep = {provider.provider_id for provider in ranked[:limit]}
+        visible = tuple(provider for provider in visible if provider.provider_id in keep)
     window_map = taskbar_window_map or {}
-    lines = [
-        _taskbar_provider_line(provider, provider_styles, include_countdown, window_map)
+    return tuple(
+        _taskbar_provider_column(provider, provider_styles, window_map)
         for provider in visible
-    ]
-    if len(lines) > 2:
-        lines = [
-            lines[0],
-            TaskbarLine("", "  ·  ".join(line.text for line in lines[1:]), (255, 255, 255)),
-        ]
-    return tuple(lines)
-
-
-def _content_width(include_countdown: bool = True) -> int:
-    """Width of the widest native-style line (0 when no view)."""
-    if _runtime is None:
-        return 0
-    lines = _render_taskbar_lines(
-        _runtime.view,
-        getattr(_runtime.settings, "provider_styles", {}),
-        include_countdown=include_countdown,
-        taskbar_window_map=_taskbar_window_map(),
     )
-    texts = tuple(line.text for line in lines)
+
+
+def _measure_taskbar_text(text: str, font_size: float) -> int:
     renderer = _dwrite_text_renderer()
     if renderer is not None:
         try:
-            return renderer.measure(texts)
+            return renderer.measure((text,), font_size=font_size)
         except Exception:
             logger.exception("DirectWrite taskbar measurement failed")
     hdc = u32.GetDC(None)
     if not hdc:
         return 0
     try:
-        font = _taskbar_font()
+        font = _taskbar_font(-int(round(font_size)))
         old_font = g32.SelectObject(hdc, font)
         try:
-            return max((_measure_text(hdc, text) for text in texts), default=0)
+            return _measure_text(hdc, text)
         finally:
             g32.SelectObject(hdc, old_font)
     finally:
         u32.ReleaseDC(None, hdc)
+
+
+def _taskbar_row_layout(
+    columns: tuple[TaskbarColumn, ...],
+    available_width: Optional[int] = None,
+) -> tuple[tuple[tuple[str, int], ...], int]:
+    """Measure the row, keeping provider names visible when taskbar space is tight."""
+    max_details = max((len(column.lines) for column in columns), default=0)
+    for detail_count in range(max_details, -1, -1):
+        texts = tuple(
+            "  ".join((column.name, " · ".join(column.lines[:detail_count])))
+            if detail_count and column.lines else column.name
+            for column in columns
+        )
+        items_list = []
+        for index, (column, text) in enumerate(zip(columns, texts)):
+            pair = columns[(index // 2) * 2:(index // 2) * 2 + 2]
+            name_width = max(_measure_taskbar_text(item.name, TASKBAR_ROW_FONT_SIZE) for item in pair)
+            details = text[len(column.name):].strip()
+            detail_width = _measure_taskbar_text(details, TASKBAR_ROW_FONT_SIZE) if details else 0
+            items_list.append((text, name_width + (10 + detail_width if details else 0) + 2))
+        items = tuple(items_list)
+        column_widths = [max(width for _, width in items[index:index + 2]) for index in range(0, len(items), 2)]
+        total_width = sum(column_widths) + TASKBAR_PROVIDER_GAP * max(0, len(column_widths) - 1)
+        if available_width is None or total_width <= available_width:
+            return items, total_width
+    return items, total_width
+
+
+def _taskbar_row_blocks(
+    columns: tuple[TaskbarColumn, ...], width: int, height: int, side: str
+) -> tuple[tuple[str, tuple[tuple[int, int, tuple[int, int, int]], ...], int, int, int], ...]:
+    items, total_width = _taskbar_row_layout(columns, width - _CONTENT_MARGINS_PX)
+    x = (
+        TASKBAR_RIGHT_MARGIN
+        if side == "left"
+        else max(1, width - TASKBAR_RIGHT_MARGIN - total_width)
+    )
+    row_count = min(2, len(columns))
+    top = max(0, (height - row_count * TASKBAR_LINE_HEIGHT) // 2)
+    blocks = []
+    for index, (column, (text, item_width)) in enumerate(zip(columns, items)):
+        y = top + (index % 2) * TASKBAR_LINE_HEIGHT
+        name_range = (0, _utf16_length(column.name), column.name_color)
+        pair = columns[(index // 2) * 2:(index // 2) * 2 + 2]
+        name_width = max(_measure_taskbar_text(item.name, TASKBAR_ROW_FONT_SIZE) for item in pair)
+        blocks.append((column.name, (name_range,), x, y, name_width + 2))
+        details = text[len(column.name):].strip()
+        if details:
+            blocks.append((details, (), x + name_width + 10, y, item_width - name_width - 10))
+        if index % 2 == 1:
+            x += max(items[index - 1][1], item_width) + TASKBAR_PROVIDER_GAP
+    return tuple(blocks)
+
+
+def _content_width(include_countdown: bool = True) -> int:
+    """Preferred width of the taskbar row (0 when no view)."""
+    if _runtime is None:
+        return 0
+    display = getattr(_runtime.settings, "display", {}) or {}
+    columns = _render_taskbar_columns(
+        _runtime.view,
+        getattr(_runtime.settings, "provider_styles", {}),
+        taskbar_window_map=_taskbar_window_map(),
+        max_providers=int(display.get("taskbar_max_providers", 3)),
+    )
+    _items, total_width = _taskbar_row_layout(columns)
+    return total_width
 
 
 def _draw_text(hdc: HDC, text: str, x: int, height: int) -> None:
@@ -1562,39 +1635,34 @@ def _paint(hwnd: HWND) -> None:
     g32.DeleteObject(brush)
     g32.SetBkMode(memory_dc, BK_TRANSPARENT)
 
-    lines = _render_taskbar_lines(
+    columns = _render_taskbar_columns(
         _runtime.view,
         _runtime.settings.provider_styles,
-        include_countdown=not _runtime.compact_countdowns,
         taskbar_window_map=_taskbar_window_map(),
+        max_providers=int(_runtime.settings.display.get("taskbar_max_providers", 3)),
     )
-    block_height = len(lines) * TASKBAR_LINE_HEIGHT
-    # The native two-line clock block sits one pixel above the geometric centre.
-    top = max(0, (height - block_height) // 2 - (1 if len(lines) == 2 else 0))
+    side = str(_runtime.settings.display.get("taskbar_side", "right")).lower()
+    blocks = _taskbar_row_blocks(columns, width, height, side)
+
     background = _sample_taskbar_background()
+    background_brush = g32.CreateSolidBrush(rgb(background))
+    u32.FillRect(memory_dc, ctypes.byref(rectangle), background_brush)
+    g32.DeleteObject(background_brush)
     text_color = _taskbar_text_color()
     renderer = _dwrite_text_renderer()
     drawn = False
     if renderer is not None:
         try:
-            render_lines = tuple(
-                (
-                    line.text,
-                    _utf16_length(line.name) if line.name else 0,
-                    line.name_color,
-                )
-                for line in lines
-            )
             drawn = bool(
-                renderer.render(
+                renderer.render_blocks(
                     memory_dc,
-                    render_lines,
+                    blocks,
                     width,
                     height,
                     background,
-                    float(top) + 2.0,
-                    TASKBAR_RIGHT_MARGIN,
                     text_color=text_color,
+                    line_height=float(TASKBAR_LINE_HEIGHT),
+                    font_size=TASKBAR_ROW_FONT_SIZE,
                 )
             )
         except Exception:
@@ -1602,43 +1670,22 @@ def _paint(hwnd: HWND) -> None:
     if drawn:
         _set_overlay_color_key(hwnd, rgb(background))
     else:
-        font = _taskbar_font()
+        font = _taskbar_font(-int(round(TASKBAR_ROW_FONT_SIZE)))
         old_font = g32.SelectObject(memory_dc, font)
         base_color = rgb(text_color)
         text_right = max(1, width - TASKBAR_RIGHT_MARGIN)
-        for index, line in enumerate(lines):
-            line_top = top + index * TASKBAR_LINE_HEIGHT
-            separator = " — " if line.name else ""
-            detail = separator + line.detail
-            name_width = _measure_text(memory_dc, line.name)
-            total_width = name_width + _measure_text(memory_dc, detail)
-            x = max(1, text_right - total_width)
-            if line.name:
-                g32.SetTextColor(memory_dc, rgb(line.name_color))
-                name_rect = wintypes.RECT(
-                    x, line_top, text_right, line_top + TASKBAR_LINE_HEIGHT
-                )
-                u32.DrawTextW(
-                    memory_dc,
-                    line.name,
-                    -1,
-                    ctypes.byref(name_rect),
-                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
-                )
-                x += name_width
-            g32.SetTextColor(memory_dc, base_color)
-            detail_rect = wintypes.RECT(
-                x, line_top, text_right, line_top + TASKBAR_LINE_HEIGHT
+        for text, ranges, block_x, block_y, block_width in blocks:
+            right = min(text_right, block_x + block_width)
+            if block_x >= right:
+                break
+            block_rect = wintypes.RECT(
+                block_x, block_y, right, block_y + TASKBAR_LINE_HEIGHT
             )
-            u32.DrawTextW(
-                memory_dc,
-                detail,
-                -1,
-                ctypes.byref(detail_rect),
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
-            )
+            flags = DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX
+            g32.SetTextColor(memory_dc, rgb(ranges[0][2]) if ranges else base_color)
+            u32.DrawTextW(memory_dc, text, -1, ctypes.byref(block_rect), flags)
         g32.SelectObject(memory_dc, old_font)
-        _set_overlay_color_key(hwnd, COLORKEY_RGB)
+        _set_overlay_color_key(hwnd, rgb(background))
 
     g32.BitBlt(hdc, 0, 0, width, height, memory_dc, 0, 0, 0x00CC0020)
     g32.SelectObject(memory_dc, old_bitmap)
@@ -2715,6 +2762,7 @@ def _wnd_proc(hwnd: HWND, message: int, wparam: int, lparam: int) -> int:
             return 0
     except Exception:
         # UI callback failures must not tear down Explorer's taskbar overlay.
+        logger.exception("Taskbar window procedure failed for message %s", message)
         return u32.DefWindowProcW(hwnd, message, wparam, lparam)
     return u32.DefWindowProcW(hwnd, message, wparam, lparam)
 
@@ -2841,8 +2889,14 @@ def _ensure_taskbar_window() -> bool:
     if hwnd and u32.IsWindow(hwnd) and taskbar and u32.GetParent(hwnd) == taskbar:
         # Explorer may have recreated the taskbar with a different width or
         # notification-area geometry. Re-anchor even when the parent is valid.
-        _reposition(hwnd)
-        _ensure_overlay_above_taskbar(hwnd)
+        try:
+            _reposition(hwnd)
+        except Exception:
+            logger.exception("Taskbar re-anchor failed")
+        try:
+            _ensure_overlay_above_taskbar(hwnd)
+        except Exception:
+            logger.exception("Taskbar z-order repair failed")
         return True
     if hwnd:
         _runtime.hwnd = None

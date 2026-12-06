@@ -11,7 +11,7 @@ from typing import Any
 
 
 DEFAULT_PROVIDER_STYLES = {
-    "agy": {"display_name": "Antigravity", "color": "#D9B26A", "icon": "A"},
+    "agy": {"display_name": "Antigravity", "color": "#F6DFA6", "icon": "A"},
     "codex": {"display_name": "ChatGPT", "color": "#F6DFA6", "icon": "C"},
     "opencode_go": {"display_name": "OpenCode Go", "color": "#F6DFA6", "icon": "G"},
     "openai_platform": {"display_name": "OpenAI API", "color": "#7C93E8", "icon": "$"},
@@ -44,6 +44,8 @@ DEFAULT_DISPLAY = {
     "update_interval_ms": 1_000,
     "show_percent_left": True,
     "taskbar_text_color": "#FFFFFF",
+    "taskbar_side": "left",
+    "taskbar_max_providers": 3,
     "taskbar_windows": {},
 }
 
@@ -153,6 +155,11 @@ class Settings:
             display.get("update_interval_ms"), 500, 60_000, 1_000
         )
         display["show_percent_left"] = bool(display.get("show_percent_left", True))
+        taskbar_side = str(display.get("taskbar_side", "left")).strip().lower()
+        display["taskbar_side"] = "right" if taskbar_side == "right" else "left"
+        display["taskbar_max_providers"] = _clamp_int(
+            display.get("taskbar_max_providers"), 1, 3, 3
+        )
         text_color = str(display.get("taskbar_text_color", "")).strip().lstrip("#")
         if len(text_color) != 6:
             display["taskbar_text_color"] = "#FFFFFF"

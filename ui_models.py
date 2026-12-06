@@ -82,6 +82,11 @@ def taskbar_windows(
         if selected:
             return selected
     if provider.provider_id == "agy":
+        # The taskbar shows only the Gemini allowance. Claude/GPT buckets stay
+        # in the flyout.
+        gemini = pick(("gemini_5h", "gemini_weekly"))
+        if gemini:
+            return gemini
         local_ids = ("session", "weekly")
         if any(window_id in by_id for window_id in local_ids):
             return pick(local_ids)
@@ -282,6 +287,10 @@ def format_tokens(value: Any) -> str:
 def _window_order(window_id: str) -> tuple[int, str]:
     preferred = {
         "rolling": 0,
+        "gemini_5h": 0,
+        "gemini_weekly": 1,
+        "claude_5h": 2,
+        "claude_weekly": 3,
         "session": 0,
         "weekly": 1,
         "monthly": 2,
@@ -294,6 +303,14 @@ def _window_order(window_id: str) -> tuple[int, str]:
 
 
 def _short_label(window_id: str, label: str) -> str:
+    if window_id == "gemini_5h":
+        return "Gem 5H"
+    if window_id == "gemini_weekly":
+        return "Gem W"
+    if window_id == "claude_5h":
+        return "Claude 5H"
+    if window_id == "claude_weekly":
+        return "Claude W"
     if window_id == "rolling":
         return "5H"
     if window_id == "session":

@@ -82,7 +82,9 @@ def test_settings_recovers_invalid_json_with_safe_defaults(tmp_path):
     assert settings.refresh_interval_seconds == 60
     assert settings.enabled_providers == ("codex", "opencode_go")
     assert settings.auto_start is True
-    assert settings.provider_styles["agy"]["color"] == "#D9B26A"
+    assert settings.display["taskbar_side"] == "left"
+    assert settings.display["taskbar_max_providers"] == 3
+    assert settings.provider_styles["agy"]["color"] == "#F6DFA6"
     assert settings.provider_styles["codex"]["color"] == "#F6DFA6"
     assert settings.provider_styles["openai_platform"]["color"] == "#7C93E8"
     assert settings.provider_styles["openai_platform"]["display_name"] == "OpenAI API"

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import agy_api_client
+import agy_cli_client
 import agy_cloud_client
 import codex_api_client
 import gemini_api_client
@@ -390,16 +391,30 @@ class AgyQuotaSource:
         cache_path: Optional[Path] = None,
         fetch_live: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
         fetch_cloud: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
+        fetch_cli: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
         stale_seconds: int = DEFAULT_STALE_SECONDS,
         now: Callable[[], datetime] = _utc_now,
     ):
         self.cache_path = Path(cache_path) if cache_path is not None else AGY_QUOTA_CACHE
         self.fetch_live = fetch_live or agy_api_client.fetch_from_running_agy
         self.fetch_cloud = fetch_cloud or agy_cloud_client.fetch_from_cloud
+        self.fetch_cli = fetch_cli
         self.stale_seconds = max(0, int(stale_seconds))
         self.now = now
 
     def fetch(self) -> ProviderSnapshot:
+        # The CLI command is local, shares the user's existing AGY sign-in, and
+        # returns all four buckets. The cloud/cache paths remain as fallbacks.
+        if self.fetch_cli is not None:
+            try:
+                cli = self.fetch_cli()
+            except Exception:
+                cli = None
+            if isinstance(cli, dict):
+                snapshot = self._from_cli(cli, self.now())
+                if snapshot is not None:
+                    return snapshot
+
         try:
             cloud = self.fetch_cloud()
         except Exception:
@@ -434,6 +449,92 @@ class AgyQuotaSource:
         age = max(0.0, (now - modified).total_seconds())
         status = FetchStatus.OK if age <= self.stale_seconds else FetchStatus.STALE
         return self._from_groups(raw, status, "cache", modified)
+
+    def _from_cli(
+        self,
+        raw: dict[str, Any],
+        now: Optional[datetime] = None,
+    ) -> Optional[ProviderSnapshot]:
+        groups = raw.get("groups")
+        if not isinstance(groups, list) or not groups:
+            return None
+        reference = (now or self.now()).astimezone(timezone.utc)
+        windows: dict[str, QuotaWindow] = {}
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            group_name = str(group.get("name") or "")
+            lower_group = group_name.lower()
+            prefix = (
+                "gemini"
+                if "gemini" in lower_group
+                else "claude"
+                if "claude" in lower_group or "gpt" in lower_group
+                else re.sub(r"[^a-z0-9]+", "_", lower_group).strip("_") or "bucket"
+            )
+            buckets = group.get("buckets")
+            if not isinstance(buckets, list):
+                continue
+            for bucket in buckets:
+                if not isinstance(bucket, dict):
+                    continue
+                window = str(bucket.get("window") or "").lower()
+                fraction = bucket.get("remaining_fraction")
+                try:
+                    fraction_value = max(0.0, min(1.0, float(fraction)))
+                except (TypeError, ValueError):
+                    continue
+                if window == "5h":
+                    window_id = f"{prefix}_5h"
+                    label = (
+                        "Gemini 5H"
+                        if prefix == "gemini"
+                        else "Claude & GPT 5H"
+                        if prefix == "claude"
+                        else f"{group_name} 5H"
+                    )
+                    minutes = 300
+                elif window == "weekly":
+                    window_id = f"{prefix}_weekly"
+                    label = (
+                        "Gemini Weekly"
+                        if prefix == "gemini"
+                        else "Claude & GPT Weekly"
+                        if prefix == "claude"
+                        else f"{group_name} Weekly"
+                    )
+                    minutes = 10_080
+                else:
+                    continue
+                reset_dt = _parse_datetime(bucket.get("reset_time"))
+                if reset_dt is not None and reset_dt.year <= 1970:
+                    reset_dt = None
+                reset_seconds = (
+                    max(0, int((reset_dt - reference).total_seconds()))
+                    if reset_dt is not None
+                    else 0
+                )
+                windows[window_id] = QuotaWindow(
+                    window_id,
+                    fraction_value * 100.0,
+                    fraction_value,
+                    _iso(reset_dt) if reset_dt is not None else "",
+                    reset_seconds,
+                    label=label,
+                    window_minutes=minutes,
+                )
+        if not windows:
+            return None
+        return ProviderSnapshot(
+            provider_id="agy",
+            provider_name="Antigravity",
+            windows=windows,
+            status=FetchStatus.OK,
+            source="agy_cli",
+            observed_at=_iso(reference),
+            refreshed_at=_iso(reference),
+            plan_type="AGY CLI",
+        )
 
     def _from_groups(
         self,
