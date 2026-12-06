@@ -57,15 +57,15 @@ def build_child_command(*arguments: str) -> list[str]:
 
 
 def build_startup_command() -> list[str]:
-    """Prefer pythonw in source mode so Windows startup remains windowless."""
+    """Start the watchdog, which then keeps the taskbar process alive."""
     if is_frozen():
-        return [sys.executable]
+        return [sys.executable, "--watchdog"]
     built_exe = SOURCE_ROOT / "dist" / "Q-Tracker" / "Q-Tracker.exe"
     if built_exe.exists():
-        return [str(built_exe)]
+        return [str(built_exe), "--watchdog"]
     executable = Path(sys.executable)
     if executable.name.lower() == "python.exe":
         pythonw = executable.with_name("pythonw.exe")
         if pythonw.exists():
             executable = pythonw
-    return [str(executable), str(SOURCE_ROOT / "app.py")]
+    return [str(executable), str(SOURCE_ROOT / "app.py"), "--watchdog"]

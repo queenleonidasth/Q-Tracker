@@ -13,6 +13,7 @@ import agy_api_client
 import agy_cloud_client
 import codex_api_client
 import gemini_api_client
+import opencode_go_client
 from quota_models import (
     FetchStatus,
     ProviderErrorKind,
@@ -286,6 +287,99 @@ class CodexQuotaSource:
         except OSError:
             return None
         return latest
+
+
+class OpenCodeGoQuotaSource:
+    """The OpenCode Go allowance from the Console inference API."""
+
+    WINDOWS = (
+        ("rolling", "5H", 300),
+        ("weekly", "Weekly", 10_080),
+        ("monthly", "Monthly", 43_200),
+    )
+
+    def __init__(
+        self,
+        fetch_usage: Optional[Callable[[], dict[str, Any]]] = None,
+        now: Callable[[], datetime] = _utc_now,
+    ):
+        self.fetch_usage = fetch_usage or opencode_go_client.fetch_usage
+        self.now = now
+
+    def fetch(self) -> ProviderSnapshot:
+        try:
+            payload = self.fetch_usage()
+        except ProviderFetchError as error:
+            return ProviderSnapshot.failure(
+                "opencode_go",
+                "OpenCode Go",
+                self._status_for_error(error),
+                str(error),
+                error_kind=error.kind.value,
+            )
+        except Exception as error:
+            return ProviderSnapshot.failure(
+                "opencode_go",
+                "OpenCode Go",
+                FetchStatus.ERROR,
+                str(error),
+                error_kind=ProviderErrorKind.OTHER.value,
+            )
+
+        now = self.now().astimezone(timezone.utc)
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        windows: dict[str, QuotaWindow] = {}
+        limited: list[str] = []
+        for window_id, label, minutes in self.WINDOWS:
+            meter = usage.get(window_id)
+            if not isinstance(meter, dict):
+                continue
+            status = str(meter.get("status") or "ok")
+            try:
+                used = float(meter.get("percent") or 0)
+            except (TypeError, ValueError):
+                used = 0.0
+            if status == "rate-limited":
+                used = 100.0
+            window = _window_from_used(
+                window_id,
+                label,
+                used,
+                minutes,
+                meter.get("resetsAt"),
+                now,
+            )
+            windows[window_id] = window
+            if status == "rate-limited" or window.remaining_percent <= 0:
+                limited.append(label)
+
+        if not windows:
+            return ProviderSnapshot.failure(
+                "opencode_go",
+                "OpenCode Go",
+                FetchStatus.ERROR,
+                "OpenCode Go usage has no rolling/weekly/monthly meters.",
+                error_kind=ProviderErrorKind.PARSE.value,
+            )
+        return ProviderSnapshot(
+            provider_id="opencode_go",
+            provider_name="OpenCode Go",
+            windows=windows,
+            status=FetchStatus.OK,
+            source="opencode_go_api",
+            observed_at=_iso(now),
+            refreshed_at=_iso(now),
+            plan_type="Go",
+            message=("Limit reached: " + ", ".join(limited)) if limited else "",
+        )
+
+    @staticmethod
+    def _status_for_error(error: ProviderFetchError) -> FetchStatus:
+        if error.kind == ProviderErrorKind.RATE_LIMITED:
+            return FetchStatus.RATE_LIMITED
+        if error.kind in {ProviderErrorKind.AUTH_REQUIRED, ProviderErrorKind.NOT_INSTALLED}:
+            return FetchStatus.UNAVAILABLE
+        return FetchStatus.ERROR
 
 
 class AgyQuotaSource:

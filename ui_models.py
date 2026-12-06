@@ -88,6 +88,8 @@ def taskbar_windows(
         return pick(("gemini", "3p"))
     if provider.provider_id == "codex":
         return pick(("session", "weekly")) or provider.windows[:1]
+    if provider.provider_id == "opencode_go":
+        return pick(("rolling", "weekly", "monthly")) or provider.windows[:3]
     if provider.provider_id == "gemini":
         return pick(("pro", "flash", "flash_lite"))
     return ()
@@ -278,11 +280,22 @@ def format_tokens(value: Any) -> str:
 
 
 def _window_order(window_id: str) -> tuple[int, str]:
-    preferred = {"session": 0, "weekly": 1, "monthly": 2, "code_review": 3, "pro": 4, "flash": 5, "flash_lite": 6}
+    preferred = {
+        "rolling": 0,
+        "session": 0,
+        "weekly": 1,
+        "monthly": 2,
+        "code_review": 3,
+        "pro": 4,
+        "flash": 5,
+        "flash_lite": 6,
+    }
     return preferred.get(window_id, 10), window_id
 
 
 def _short_label(window_id: str, label: str) -> str:
+    if window_id == "rolling":
+        return "5H"
     if window_id == "session":
         text = str(label or "").strip()
         if re.fullmatch(r"\d+[HhMm]", text):

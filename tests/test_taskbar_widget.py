@@ -762,7 +762,7 @@ def test_render_segments_preserve_compact_provider_text_order():
         "·",
         "94%",
         "W",
-        " | ",
+        "│",
         "Gemini",
         "46%",
         "Gemini Pro",
@@ -1834,8 +1834,7 @@ def test_flyout_ends_with_the_right_click_actions():
     actions = [line for line in lines if line.action]
     assert [line.action for line in actions] == [
         "refresh",
-        "configure_openai",
-        "billing_page",
+        "opencode_usage",
         "startup",
         "exit",
     ]

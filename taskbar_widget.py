@@ -10,11 +10,14 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
+from app_paths import resource_root
+from fonts import UI_FONT_FAMILY, register_bundled_fonts
 from settings import Settings
 from state_store import AtomicStateStore
 from ui_models import (
@@ -30,6 +33,8 @@ from ui_models import (
     taskbar_windows,
     _format_window_reset_detail,
 )
+
+_UI_FONT_REGISTERED = register_bundled_fonts(resource_root())
 
 
 HANDLE = ctypes.c_void_p
@@ -73,11 +78,15 @@ WS_EX_TRANSPARENT = 0x00000020
 CS_DROPSHADOW = 0x00020000
 DT_NOPREFIX = 0x0800
 FW_NORMAL = 400
+FW_MEDIUM = 500
+FW_SEMIBOLD = 600
 FW_BOLD = 700
 
 WM_DESTROY = 0x0002
 WM_PAINT = 0x000F
 WM_CLOSE = 0x0010
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
 WM_ERASEBKGND = 0x0014
 WM_NOTIFY = 0x004E
 WM_SETTINGCHANGE = 0x001A
@@ -105,6 +114,8 @@ BK_TRANSPARENT = 1
 DT_SINGLELINE = 0x0020
 DT_VCENTER = 0x0004
 DT_LEFT = 0x0000
+DT_CENTER = 0x0001
+DT_RIGHT = 0x0002
 DT_NOCLIP = 0x0100
 SWP_NOACTIVATE = 0x0010
 SWP_NOZORDER = 0x0004
@@ -117,22 +128,31 @@ HWND_TOP = 0
 LWA_COLORKEY = 0x00000001
 LWA_ALPHA = 0x00000002
 TOOLTIP_ALPHA = 210
-FLYOUT_ALPHA = 228
+FLYOUT_ALPHA = 252
 FLYOUT_CORNER_RADIUS = 14
+FLYOUT_USE_ACRYLIC = False
 # Providers kept out of every readout surface: the taskbar overlay and the
 # hover dashboard alike.
 HIDDEN_PROVIDER_IDS = frozenset({"agy"})
 OPENAI_BILLING_URL = "https://platform.openai.com/settings/organization/billing/overview"
-FLYOUT_ACTION_HEIGHT = 30
+OPENCODE_CONSOLE_URL = "https://opencode.ai/console"
+FLYOUT_ACTION_HEIGHT = 32
 FLYOUT_ACTION_GAP = 6
 FLYOUT_ACTION_INSET = 14
+FLYOUT_ACTION_ICON_INDENT = 30
 FLYOUT_ACTIONS = (
     ("refresh", "Refresh now"),
-    ("configure_openai", "Configure OpenAI API..."),
-    ("billing_page", "OpenAI Billing Page"),
+    ("opencode_usage", "OpenCode Usage"),
     ("startup", "Start with Windows"),
     ("exit", "Exit"),
 )
+FLYOUT_ACTION_ICONS = {
+    "refresh": "",
+    "opencode_usage": "",
+    "startup": "",
+    "exit": "",
+}
+FLYOUT_ACTION_TONES = {"refresh": "primary", "exit": "danger"}
 TPM_RETURNCMD = 0x0100
 MF_STRING = 0x0000
 MF_SEPARATOR = 0x0800
@@ -141,6 +161,7 @@ MF_CHECKED = 0x0008
 FW_BOLD = 700
 DEFAULT_CHARSET = 1
 ANTIALIASED_QUALITY = 4
+CLEARTYPE_QUALITY = 5
 COLORKEY_RGB = 0x00010101
 TASKBAR_NOTIFICATION_CLASS = "TrayNotifyWnd"
 TASKBAR_NOTIFICATION_GAP = 8
@@ -225,6 +246,10 @@ u32.DrawTextW.argtypes = [HDC, ctypes.c_wchar_p, INT, ctypes.POINTER(wintypes.RE
 u32.DrawTextW.restype = INT
 u32.SetLayeredWindowAttributes.argtypes = [HANDLE, ctypes.c_uint, ctypes.c_ubyte, DWORD]
 u32.SetLayeredWindowAttributes.restype = BOOL
+u32.GetSystemMetrics.argtypes = [INT]
+u32.GetSystemMetrics.restype = INT
+g32.GetPixel.argtypes = [HDC, INT, INT]
+g32.GetPixel.restype = DWORD
 u32.SetWindowPos.argtypes = [HANDLE, HANDLE, INT, INT, INT, INT, UINT]
 u32.SetWindowPos.restype = BOOL
 u32.SetWinEventHook.argtypes = [UINT, UINT, HANDLE, WINEVENTPROC, DWORD, DWORD, UINT]
@@ -441,16 +466,72 @@ def rgb(value: Any) -> int:
     return red | (green << 8) | (blue << 16)
 
 
+# Shared palette: provider accents identify the brand, severity colours identify
+# the state, and the text tiers keep the hierarchy consistent across surfaces.
+COLOR_TEXT_PRIMARY = rgb("#F4EDE1")
+COLOR_TEXT_SECONDARY = rgb("#C8BBA8")
+COLOR_TEXT_TERTIARY = rgb("#9E907D")
+COLOR_OK = rgb("#CDB97E")
+COLOR_STALE = rgb("#E0A45C")
+COLOR_ERROR = rgb("#E08787")
+COLOR_DANGER = rgb("#E89A9A")
+COLOR_SURFACE = rgb("#1C1B24")
+COLOR_SURFACE_BORDER = rgb("#4A4552")
+COLOR_DIVIDER = rgb("#3C3947")
+COLOR_ACTION_BG = rgb("#27242F")
+COLOR_ACTION_BG_HOVER = rgb("#332F3D")
+COLOR_ACTION_BORDER = rgb("#47424F")
+COLOR_ACTION_BORDER_HOVER = rgb("#5E5768")
+COLOR_ACTION_PRIMARY = rgb("#E8C98C")
+COLOR_ACTION_PRIMARY_HOVER = rgb("#F2D9A6")
+COLOR_ACTION_PRIMARY_TEXT = rgb("#1C1B24")
+COLOR_DANGER_BORDER = rgb("#704A4D")
+COLOR_DANGER_BG_HOVER = rgb("#352530")
+# Actual Windows taskbar clock element (read through UI Automation TextPattern):
+# Segoe UI Variable, FontSize 12, FontWeight 400, white, ClearType, 16 px
+# TextBlocks stacked on a 16 px grid. GDI -12 reproduces the element's metrics.
+COLOR_TASKBAR_TEXT = rgb("#FFFFFF")
+TASKBAR_FONT_FAMILY = "Segoe UI Variable"
+TASKBAR_FONT_SIZE = -12
+TASKBAR_LINE_HEIGHT = 16
+TASKBAR_RIGHT_MARGIN = 12
+DOT_DIAMETER = 7
+DOT_GAP = 5
+FLYOUT_BADGE_SIZE = 22
+FLYOUT_PROVIDER_INDENT = FLYOUT_BADGE_SIZE + 8
+
+
+def _blend(color: int, background: int, amount: float) -> int:
+    """Blend a COLORREF toward a background; GDI has no alpha in pens/brushes."""
+    amount = max(0.0, min(1.0, amount))
+    red = int(((color & 0xFF) * amount) + ((background & 0xFF) * (1.0 - amount)))
+    green = int((((color >> 8) & 0xFF) * amount) + (((background >> 8) & 0xFF) * (1.0 - amount)))
+    blue = int((((color >> 16) & 0xFF) * amount) + (((background >> 16) & 0xFF) * (1.0 - amount)))
+    return red | (green << 8) | (blue << 16)
+
+
 class FontCache:
     def __init__(self) -> None:
         self.fonts: dict[tuple[str, int, int], HANDLE] = {}
 
-    def get(self, name: str, size: int, weight: int = FW_BOLD) -> HANDLE:
-        key = (name, size, weight)
+    def get(
+        self,
+        name: str,
+        size: int,
+        weight: int = FW_BOLD,
+        quality: int = ANTIALIASED_QUALITY,
+    ) -> HANDLE:
+        if name in {UI_FONT_FAMILY, "Poppins"} and weight in (FW_MEDIUM, FW_SEMIBOLD):
+            # Poppins exposes its 500/600 weights as separate faces instead of
+            # GDI weights, so select them explicitly.
+            face = "Medium" if weight == FW_MEDIUM else "SemiBold"
+            name = f"{UI_FONT_FAMILY} {face}"
+            weight = FW_NORMAL
+        key = (name, size, weight, quality)
         if key not in self.fonts:
             self.fonts[key] = g32.CreateFontW(
                 size, 0, 0, 0, weight, 0, 0, 0,
-                DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, name
+                DEFAULT_CHARSET, 0, 0, quality, 0, name
             )
         return self.fonts[key]
 
@@ -483,6 +564,7 @@ class _Runtime:
     overlay_hidden: bool = False
     compact_countdowns: bool = False
     shutting_down: bool = False
+    session_ending: bool = False
     flyout_hits: tuple[tuple[int, int, int, int, str], ...] = ()
     flyout_hover: str = ""
 
@@ -492,14 +574,31 @@ class RenderSegment:
     text: str
     color: int
     gap_after: int = 0
+    size: int = 0
+    weight: int = FW_BOLD
+    dot: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TaskbarLine:
+    name: str
+    detail: str
+    name_color: tuple[int, int, int]
+
+    @property
+    def text(self) -> str:
+        return f"{self.name} — {self.detail}" if self.name else self.detail
 
 
 _runtime: Optional[_Runtime] = None
 _wndproc_ref: Optional[WNDPROC] = None
+_window_class_registered = False
+_flyout_class_registered = False
 _winevent_proc: Optional[WINEVENTPROC] = None
 _winevent_hook: Optional[HANDLE] = None
 _reorder_winevent_hook: Optional[HANDLE] = None
 _background_brush: Optional[HANDLE] = None
+_overlay_color_key = COLORKEY_RGB
 _font_cache = FontCache()
 
 
@@ -545,23 +644,36 @@ def _render_segments(
         provider for provider in view.providers if provider.provider_id not in HIDDEN_PROVIDER_IDS
     )
     if not visible:
-        return (RenderSegment("Q-Tracker — waiting for data", rgb((170, 178, 195))),)
+        return (
+            RenderSegment(
+                "Q-Tracker — waiting for data",
+                COLOR_TEXT_SECONDARY,
+                size=16,
+                weight=FW_NORMAL,
+            ),
+        )
 
     segments: list[RenderSegment] = []
     for provider_index, provider in enumerate(visible):
         has_next_provider = provider_index < len(visible) - 1
         style = provider_styles.get(provider.provider_id, {})
         display_name = str(style.get("display_name") or provider.display_name or provider.provider_id.title())
+        accent = rgb(style.get("color", "#7C93E8"))
         segments.append(
             RenderSegment(
                 display_name,
-                rgb(style.get("color", "#6CB6FF")),
+                accent,
                 6,
+                size=18,
+                weight=FW_NORMAL,
+                dot=accent,
             )
         )
         if provider.indicator:
-            indicator_color = "#FFB454" if provider.status == "stale" else "#FF6B6B"
-            segments.append(RenderSegment(provider.indicator, rgb(indicator_color), 5))
+            indicator_color = COLOR_STALE if provider.status == "stale" else COLOR_ERROR
+            segments.append(
+                RenderSegment(provider.indicator, indicator_color, 5, size=15, weight=FW_NORMAL)
+            )
 
         windows = taskbar_windows(provider, preferred_ids=window_map.get(provider.provider_id))
         if not windows:
@@ -569,20 +681,22 @@ def _render_segments(
             segments.append(
                 RenderSegment(
                     spend or "—",
-                    rgb("#D4D9E5" if spend else (170, 178, 195)),
+                    COLOR_TEXT_PRIMARY if spend else COLOR_TEXT_SECONDARY,
                     10 if has_next_provider else 0,
+                    size=18,
+                    weight=FW_NORMAL,
                 )
             )
         for window_index, window in enumerate(windows):
             has_next_window = window_index < len(windows) - 1
             quota_color = (
-                "#FF6B6B"
+                COLOR_ERROR
                 if window.severity == "critical"
-                else "#FFB454"
+                else COLOR_STALE
                 if window.severity == "warning"
-                else "#D4D9E5"
+                else COLOR_TEXT_PRIMARY
             )
-            tail_gap = 5 if has_next_window else 10 if has_next_provider else 0
+            tail_gap = 6 if has_next_window else 10 if has_next_provider else 0
             # Show the reset countdown only when the quota is low enough to matter.
             countdown = (
                 countdown_suffix(window.reset_in)
@@ -590,23 +704,41 @@ def _render_segments(
                 else ""
             )
             segments.append(
-                RenderSegment(f"{window.remaining_percent:.0f}%", rgb(quota_color), 3)
+                RenderSegment(
+                    f"{window.remaining_percent:.0f}%",
+                    quota_color,
+                    3,
+                    size=20,
+                    weight=FW_NORMAL,
+                )
             )
             segments.append(
                 RenderSegment(
                     window.short_label,
-                    rgb((125, 132, 150)),
-                    3 if countdown else tail_gap,
+                    COLOR_TEXT_TERTIARY,
+                    4 if countdown else tail_gap,
+                    size=13,
+                    weight=FW_NORMAL,
                 )
             )
             if countdown:
                 segments.append(
-                    RenderSegment(countdown, rgb((110, 118, 138)), tail_gap)
+                    RenderSegment(
+                        countdown,
+                        COLOR_TEXT_TERTIARY,
+                        tail_gap,
+                        size=13,
+                        weight=FW_NORMAL,
+                    )
                 )
             if has_next_window:
-                segments.append(RenderSegment("·", rgb((125, 132, 150)), 5))
+                segments.append(
+                    RenderSegment("·", COLOR_DIVIDER, 6, size=13, weight=FW_NORMAL)
+                )
         if has_next_provider:
-            segments.append(RenderSegment(" | ", rgb((95, 103, 123)), 8))
+            segments.append(
+                RenderSegment("│", COLOR_DIVIDER, 10, size=13, weight=FW_NORMAL)
+            )
     return tuple(segments)
 
 
@@ -1123,6 +1255,7 @@ def _reposition(hwnd: HWND) -> bool:
         primary_bounds=_taskbar_primary_controls_bounds(taskbar),
     )
     if position is None:
+        logger.debug("_reposition: no valid taskbar position yet")
         return False
     # Shell taskbar repaints over free-floating windows while Start is open.
     # Render as a taskbar child, but use the cached tray boundary so the
@@ -1152,10 +1285,162 @@ def _reposition(hwnd: HWND) -> bool:
 
 
 
+def _display_font_settings() -> tuple[str, int]:
+    display = getattr(_runtime.settings, "display", {}) if _runtime is not None else {}
+    name = str(display.get("font_name") or UI_FONT_FAMILY)
+    if name == UI_FONT_FAMILY and not _UI_FONT_REGISTERED:
+        name = "Segoe UI Variable Text"
+    return (name, int(display.get("font_size", 18)))
+
+
+def _ui_font_family() -> str:
+    name = _display_font_settings()[0]
+    if name == "Segoe UI Variable Display":
+        return "Segoe UI Variable Text"
+    return name
+
+
+def _segment_font(segment: RenderSegment) -> HANDLE:
+    name, base_size = _display_font_settings()
+    return _font_cache.get(name, segment.size or base_size, segment.weight)
+
+
+def _taskbar_font() -> HANDLE:
+    return _font_cache.get(
+        TASKBAR_FONT_FAMILY,
+        TASKBAR_FONT_SIZE,
+        FW_NORMAL,
+        CLEARTYPE_QUALITY,
+    )
+
+
+def _color_tuple(value: Any) -> tuple[int, int, int]:
+    if isinstance(value, str):
+        text = value.strip().lstrip("#")
+        if len(text) == 6:
+            try:
+                return tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
+            except ValueError:
+                pass
+    elif isinstance(value, (tuple, list)) and len(value) >= 3:
+        try:
+            return (int(value[0]), int(value[1]), int(value[2]))
+        except (TypeError, ValueError):
+            pass
+    return (255, 255, 255)
+
+
+def _utf16_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _taskbar_text_color() -> tuple[int, int, int]:
+    display = getattr(_runtime.settings, "display", {}) if _runtime is not None else {}
+    value = str(display.get("taskbar_text_color") or "#FFFFFF").strip().lstrip("#")
+    if len(value) == 6:
+        try:
+            return tuple(int(value[index : index + 2], 16) for index in (0, 2, 4))
+        except ValueError:
+            pass
+    return (255, 255, 255)
+
+
+def _dwrite_text_renderer() -> Any:
+    try:
+        from dwrite_taskbar import get_renderer
+
+        return get_renderer()
+    except Exception:
+        logger.debug("DirectWrite taskbar renderer unavailable", exc_info=True)
+        return None
+
+
+def _sample_taskbar_background() -> tuple[int, int, int]:
+    """Median taskbar colour around the overlay, used for AA and the colour key."""
+    fallback = (47, 40, 36)
+    if _runtime is None or not _runtime.hwnd:
+        return fallback
+    rect = wintypes.RECT()
+    get_rect = getattr(u32, "GetWindowRect", None)
+    if get_rect is None or not get_rect(_runtime.hwnd, ctypes.byref(rect)):
+        return fallback
+    hdc = u32.GetDC(None)
+    if not hdc:
+        return fallback
+    try:
+        screen_width = int(u32.GetSystemMetrics(0))
+        y = rect.top + 8
+        colors: list[tuple[int, int, int]] = []
+        start = max(0, rect.left - 300)
+        end = min(screen_width, rect.right + 300)
+        for x in range(start, end, 16):
+            if rect.left <= x <= rect.right:
+                continue
+            color = int(g32.GetPixel(hdc, x, y))
+            if color == 0xFFFFFFFF:
+                continue
+            red, green, blue = color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF
+            if max(red, green, blue) <= 140:
+                colors.append((red, green, blue))
+        if not colors:
+            return fallback
+        colors.sort()
+        return colors[len(colors) // 2]
+    finally:
+        u32.ReleaseDC(None, hdc)
+
+
+def _set_overlay_color_key(hwnd: HWND, color: int) -> None:
+    global _overlay_color_key
+    if int(color) == int(_overlay_color_key):
+        return
+    set_layered = getattr(u32, "SetLayeredWindowAttributes", None)
+    if set_layered is None:
+        return
+    try:
+        if set_layered(hwnd, int(color), 0, LWA_COLORKEY):
+            _overlay_color_key = int(color)
+    except (OSError, TypeError, ValueError):
+        logger.debug("Could not update the overlay colour key", exc_info=True)
+
+
 def _measure_text(hdc: HDC, text: str) -> int:
     size = wintypes.SIZE()
     g32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(size))
     return size.cx
+
+
+def _segment_width(hdc: HDC, segment: RenderSegment) -> int:
+    font = _segment_font(segment)
+    old_font = g32.SelectObject(hdc, font)
+    try:
+        width = _measure_text(hdc, segment.text)
+    finally:
+        g32.SelectObject(hdc, old_font)
+    if segment.dot:
+        width += DOT_DIAMETER + DOT_GAP
+    return width
+
+
+def _draw_status_dot(hdc: HDC, color: int, x: int, height: int) -> None:
+    top = max(0, (height - DOT_DIAMETER) // 2)
+    brush = g32.CreateSolidBrush(color)
+    pen = g32.CreatePen(0, 1, color)
+    old_brush = g32.SelectObject(hdc, brush)
+    old_pen = g32.SelectObject(hdc, pen)
+    g32.RoundRect(
+        hdc,
+        x,
+        top,
+        x + DOT_DIAMETER,
+        top + DOT_DIAMETER,
+        DOT_DIAMETER,
+        DOT_DIAMETER,
+    )
+    g32.SelectObject(hdc, old_brush)
+    g32.SelectObject(hdc, old_pen)
+    g32.DeleteObject(brush)
+    g32.DeleteObject(pen)
 
 
 _CONTENT_MARGINS_PX = 24
@@ -1170,31 +1455,84 @@ def _taskbar_window_map() -> dict[str, tuple[str, ...]]:
     return mapping if isinstance(mapping, dict) else {}
 
 
+def _taskbar_provider_line(
+    provider: Any,
+    provider_styles: dict[str, dict[str, Any]],
+    include_countdown: bool,
+    taskbar_window_map: dict[str, tuple[str, ...]],
+) -> TaskbarLine:
+    style = provider_styles.get(provider.provider_id, {})
+    name = str(style.get("display_name") or provider.display_name or provider.provider_id.title())
+    accent = _color_tuple(style.get("color", "#E8C98C"))
+    if provider.indicator:
+        name = f"{name} {provider.indicator}"
+    windows = taskbar_windows(
+        provider, preferred_ids=taskbar_window_map.get(provider.provider_id)
+    )
+    if windows:
+        parts: list[str] = []
+        for window in windows:
+            part = f"{window.remaining_percent:.0f}% {window.short_label}"
+            if include_countdown and window.severity != "normal":
+                suffix = countdown_suffix(window.reset_in)
+                if suffix:
+                    part += f" {suffix}"
+            parts.append(part)
+        return TaskbarLine(name, " · ".join(parts), accent)
+    spend = billing_spend_text(provider.billing)
+    return TaskbarLine(name, spend or "—", accent)
+
+
+def _render_taskbar_lines(
+    view: TrackerView,
+    provider_styles: dict[str, dict[str, Any]],
+    include_countdown: bool = True,
+    taskbar_window_map: Optional[dict[str, tuple[str, ...]]] = None,
+) -> tuple[TaskbarLine, ...]:
+    """Two native-clock-style lines: one provider readout per line."""
+    visible = tuple(
+        provider for provider in view.providers if provider.provider_id not in HIDDEN_PROVIDER_IDS
+    )
+    if not visible:
+        return (TaskbarLine("Q-Tracker", "waiting for data", (255, 255, 255)),)
+    window_map = taskbar_window_map or {}
+    lines = [
+        _taskbar_provider_line(provider, provider_styles, include_countdown, window_map)
+        for provider in visible
+    ]
+    if len(lines) > 2:
+        lines = [
+            lines[0],
+            TaskbarLine("", "  ·  ".join(line.text for line in lines[1:]), (255, 255, 255)),
+        ]
+    return tuple(lines)
+
+
 def _content_width(include_countdown: bool = True) -> int:
-    """Measure the rendered segment width with the active font (0 when no view)."""
+    """Width of the widest native-style line (0 when no view)."""
     if _runtime is None:
         return 0
+    lines = _render_taskbar_lines(
+        _runtime.view,
+        getattr(_runtime.settings, "provider_styles", {}),
+        include_countdown=include_countdown,
+        taskbar_window_map=_taskbar_window_map(),
+    )
+    texts = tuple(line.text for line in lines)
+    renderer = _dwrite_text_renderer()
+    if renderer is not None:
+        try:
+            return renderer.measure(texts)
+        except Exception:
+            logger.exception("DirectWrite taskbar measurement failed")
     hdc = u32.GetDC(None)
     if not hdc:
         return 0
     try:
-        display = getattr(_runtime.settings, "display", {}) or {}
-        font = _font_cache.get(
-            str(display.get("font_name", "Segoe UI Variable Display")),
-            int(display.get("font_size", 18)),
-        )
+        font = _taskbar_font()
         old_font = g32.SelectObject(hdc, font)
         try:
-            segments = _render_segments(
-                _runtime.view,
-                getattr(_runtime.settings, "provider_styles", {}),
-                include_countdown=include_countdown,
-                taskbar_window_map=_taskbar_window_map(),
-            )
-            return sum(
-                _measure_text(hdc, segment.text) + segment.gap_after
-                for segment in segments
-            )
+            return max((_measure_text(hdc, text) for text in texts), default=0)
         finally:
             g32.SelectObject(hdc, old_font)
     finally:
@@ -1223,33 +1561,85 @@ def _paint(hwnd: HWND) -> None:
     u32.FillRect(memory_dc, ctypes.byref(rectangle), brush)
     g32.DeleteObject(brush)
     g32.SetBkMode(memory_dc, BK_TRANSPARENT)
-    font = _font_cache.get(
-        str(_runtime.settings.display.get("font_name", "Segoe UI Variable Display")),
-        int(_runtime.settings.display.get("font_size", 18)),
-    )
-    old_font = g32.SelectObject(memory_dc, font)
 
-    segments = _render_segments(
+    lines = _render_taskbar_lines(
         _runtime.view,
         _runtime.settings.provider_styles,
         include_countdown=not _runtime.compact_countdowns,
         taskbar_window_map=_taskbar_window_map(),
     )
-    measured = tuple(
-        (segment, _measure_text(memory_dc, segment.text))
-        for segment in segments
-    )
-    content_width = sum(
-        text_width + segment.gap_after
-        for segment, text_width in measured
-    )
-    x = _right_aligned_start(width, content_width)
-    for segment, text_width in measured:
-        g32.SetTextColor(memory_dc, segment.color)
-        _draw_text(memory_dc, segment.text, x, height)
-        x += text_width + segment.gap_after
+    block_height = len(lines) * TASKBAR_LINE_HEIGHT
+    # The native two-line clock block sits one pixel above the geometric centre.
+    top = max(0, (height - block_height) // 2 - (1 if len(lines) == 2 else 0))
+    background = _sample_taskbar_background()
+    text_color = _taskbar_text_color()
+    renderer = _dwrite_text_renderer()
+    drawn = False
+    if renderer is not None:
+        try:
+            render_lines = tuple(
+                (
+                    line.text,
+                    _utf16_length(line.name) if line.name else 0,
+                    line.name_color,
+                )
+                for line in lines
+            )
+            drawn = bool(
+                renderer.render(
+                    memory_dc,
+                    render_lines,
+                    width,
+                    height,
+                    background,
+                    float(top) + 2.0,
+                    TASKBAR_RIGHT_MARGIN,
+                    text_color=text_color,
+                )
+            )
+        except Exception:
+            logger.exception("DirectWrite taskbar paint failed")
+    if drawn:
+        _set_overlay_color_key(hwnd, rgb(background))
+    else:
+        font = _taskbar_font()
+        old_font = g32.SelectObject(memory_dc, font)
+        base_color = rgb(text_color)
+        text_right = max(1, width - TASKBAR_RIGHT_MARGIN)
+        for index, line in enumerate(lines):
+            line_top = top + index * TASKBAR_LINE_HEIGHT
+            separator = " — " if line.name else ""
+            detail = separator + line.detail
+            name_width = _measure_text(memory_dc, line.name)
+            total_width = name_width + _measure_text(memory_dc, detail)
+            x = max(1, text_right - total_width)
+            if line.name:
+                g32.SetTextColor(memory_dc, rgb(line.name_color))
+                name_rect = wintypes.RECT(
+                    x, line_top, text_right, line_top + TASKBAR_LINE_HEIGHT
+                )
+                u32.DrawTextW(
+                    memory_dc,
+                    line.name,
+                    -1,
+                    ctypes.byref(name_rect),
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+                )
+                x += name_width
+            g32.SetTextColor(memory_dc, base_color)
+            detail_rect = wintypes.RECT(
+                x, line_top, text_right, line_top + TASKBAR_LINE_HEIGHT
+            )
+            u32.DrawTextW(
+                memory_dc,
+                detail,
+                -1,
+                ctypes.byref(detail_rect),
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+            )
+        g32.SelectObject(memory_dc, old_font)
+        _set_overlay_color_key(hwnd, COLORKEY_RGB)
 
-    g32.SelectObject(memory_dc, old_font)
     g32.BitBlt(hdc, 0, 0, width, height, memory_dc, 0, 0, 0x00CC0020)
     g32.SelectObject(memory_dc, old_bitmap)
     g32.DeleteObject(bitmap)
@@ -1258,14 +1648,21 @@ def _paint(hwnd: HWND) -> None:
 
 
 def _toggle_startup() -> None:
+    from dataclasses import replace
+
     from app_paths import build_startup_command
-    from startup import is_startup_enabled, set_startup
+    from reliability import apply_autostart
 
     try:
-        enabled = is_startup_enabled()
-        set_startup(not enabled, build_startup_command() if not enabled else [])
-    except OSError:
-        pass
+        enabled = _startup_state()
+        new_state = not enabled
+        apply_autostart(new_state, build_startup_command())
+        if _runtime is not None:
+            updated = replace(_runtime.settings, auto_start=new_state)
+            updated.save()
+            _runtime.settings = updated
+    except Exception:
+        logger.exception("Could not toggle Windows startup")
 
 
 def _run_command(action: str) -> None:
@@ -1293,6 +1690,14 @@ def _run_command(action: str) -> None:
             webbrowser.open(OPENAI_BILLING_URL)
         except Exception:
             logger.warning("Could not open the OpenAI billing page")
+        return
+    if action == "opencode_usage":
+        import webbrowser
+
+        try:
+            webbrowser.open(OPENCODE_CONSOLE_URL)
+        except Exception:
+            logger.warning("Could not open the OpenCode Console")
         return
     if action == "startup":
         _toggle_startup()
@@ -1344,10 +1749,22 @@ class FlyoutLine:
     is_highlighted: bool = False
     extra_gap_before: int = 0
     action: str = ""
+    is_subheader: bool = False
+    is_divider: bool = False
+    badge: str = ""
+    badge_color: int = 0
+    status_color: int = 0
+    icon: str = ""
+    tone: str = ""
+    indent: int = 0
 
 
 def _startup_state() -> bool:
-    """Current HKCU startup flag, read when the dashboard is drawn."""
+    """Current auto-start preference, read when the dashboard is drawn."""
+    if _runtime is not None:
+        value = getattr(_runtime.settings, "auto_start", None)
+        if value is not None:
+            return bool(value)
     try:
         from startup import is_startup_enabled
 
@@ -1358,10 +1775,26 @@ def _startup_state() -> bool:
 
 def _flyout_action_lines(startup_enabled: bool) -> tuple[FlyoutLine, ...]:
     """The right-click commands, reachable directly inside the dashboard."""
-    lines = [FlyoutLine("Actions", rgb((150, 156, 170)), is_bold=True, extra_gap_before=12)]
+    lines = [
+        FlyoutLine(
+            "Actions",
+            COLOR_TEXT_SECONDARY,
+            is_bold=True,
+            extra_gap_before=14,
+        )
+    ]
     for action, label in FLYOUT_ACTIONS:
         text = f"Start with Windows: {'On' if startup_enabled else 'Off'}" if action == "startup" else label
-        lines.append(FlyoutLine(text, rgb((201, 206, 218)), action=action, extra_gap_before=2))
+        lines.append(
+            FlyoutLine(
+                text,
+                COLOR_TEXT_PRIMARY,
+                action=action,
+                extra_gap_before=2,
+                icon=FLYOUT_ACTION_ICONS.get(action, ""),
+                tone=FLYOUT_ACTION_TONES.get(action, ""),
+            )
+        )
     return tuple(lines)
 
 
@@ -1375,34 +1808,51 @@ def _build_flyout_lines(
     visible = tuple(
         provider for provider in view.providers if provider.provider_id not in HIDDEN_PROVIDER_IDS
     )
-    lines: list[FlyoutLine] = []
+    age_text = next((provider.age_text for provider in visible if provider.age_text), "")
+    lines: list[FlyoutLine] = [
+        FlyoutLine("Q-Tracker", COLOR_TEXT_PRIMARY, is_header=True),
+        FlyoutLine(
+            f"Updated {age_text}" if age_text else "Quotas & reset times",
+            COLOR_TEXT_SECONDARY,
+            is_subheader=True,
+        ),
+    ]
     if not visible:
-        lines.extend(
-            (
-                FlyoutLine("Q-Tracker", rgb((238, 240, 244)), is_header=True),
-                FlyoutLine(
-                    "Waiting for provider quota data...",
-                    rgb((166, 170, 180)),
-                    extra_gap_before=4,
-                ),
+        lines.append(
+            FlyoutLine(
+                "Waiting for provider quota data...",
+                COLOR_TEXT_SECONDARY,
+                extra_gap_before=6,
             )
         )
     else:
         for idx, provider in enumerate(visible):
             style = provider_styles.get(provider.provider_id, {})
-            color = rgb(style.get("color", "#E8EAF0"))
+            color = rgb(style.get("color", "#F4EDE1"))
             name = str(style.get("display_name") or provider.display_name or provider.provider_id.title())
             status_suffix = ""
             if provider.status == "stale":
                 status_suffix = " (stale)"
             elif provider.status not in ("ok", ""):
                 status_suffix = f" ({provider.status})"
+            if idx > 0:
+                lines.append(FlyoutLine("", COLOR_DIVIDER, is_divider=True))
+            status_color = (
+                COLOR_STALE
+                if provider.status == "stale"
+                else COLOR_ERROR
+                if provider.status not in ("ok", "")
+                else COLOR_OK
+            )
             lines.append(
                 FlyoutLine(
                     f"{name}{status_suffix}",
                     color,
                     is_bold=True,
-                    extra_gap_before=10 if idx > 0 else 0,
+                    extra_gap_before=2,
+                    badge=str(style.get("icon") or name[:1] or "?"),
+                    badge_color=color,
+                    status_color=status_color,
                 )
             )
             billing_lines = openai_billing_lines(provider)
@@ -1413,15 +1863,15 @@ def _build_flyout_lines(
                     lines.append(
                         FlyoutLine(
                             f"{window.label}: {window.remaining_percent:.0f}% left · {detail}",
-                            rgb((255, 220, 145) if imminent else (216, 219, 226)),
+                            COLOR_STALE if imminent else COLOR_TEXT_PRIMARY,
                             is_bold=imminent,
                             is_highlighted=imminent,
                         )
                     )
             elif not billing_lines:
-                lines.append(FlyoutLine("No active quota windows", rgb((166, 170, 180))))
+                lines.append(FlyoutLine("No active quota windows", COLOR_TEXT_SECONDARY))
             for detail in billing_lines:
-                lines.append(FlyoutLine(detail, rgb((216, 219, 226))))
+                lines.append(FlyoutLine(detail, COLOR_TEXT_PRIMARY))
     lines.extend(
         _flyout_action_lines(_startup_state() if startup_enabled is None else startup_enabled)
     )
@@ -1429,10 +1879,14 @@ def _build_flyout_lines(
 
 
 def _flyout_line_height(line: FlyoutLine) -> int:
+    if line.is_divider:
+        return 11
     if line.action:
         return FLYOUT_ACTION_HEIGHT
     if line.is_header:
-        return 30
+        return 32
+    if line.is_subheader:
+        return 22
     if line.is_bold:
         return 28
     return 26
@@ -1458,26 +1912,64 @@ def _measure_flyout_size(lines: tuple[FlyoutLine, ...]) -> tuple[int, int]:
     if not hdc:
         return 440, 210
     try:
-        title_font = _font_cache.get("Segoe UI Variable Text", 18, FW_BOLD)
-        bold_font = _font_cache.get("Segoe UI Variable Text", 17, FW_BOLD)
-        normal_font = _font_cache.get("Segoe UI Variable Text", 16, FW_NORMAL)
+        title_font = _font_cache.get(_ui_font_family(), 19, FW_BOLD)
+        sub_font = _font_cache.get(_ui_font_family(), 15, FW_NORMAL)
+        bold_font = _font_cache.get(_ui_font_family(), 17, FW_SEMIBOLD)
+        normal_font = _font_cache.get(_ui_font_family(), 16, FW_NORMAL)
+        action_font = _font_cache.get(_ui_font_family(), 16, FW_SEMIBOLD)
         max_w = 310
         total_h = 32
         for line in lines:
-            font = title_font if line.is_header else bold_font if line.is_bold else normal_font
+            if line.is_subheader:
+                font = sub_font
+            elif line.action:
+                font = action_font
+            elif line.is_header:
+                font = title_font
+            elif line.is_bold:
+                font = bold_font
+            else:
+                font = normal_font
             line_height = _flyout_line_height(line)
-            old_font = g32.SelectObject(hdc, font)
-            size = wintypes.SIZE()
-            g32.GetTextExtentPoint32W(hdc, line.text, len(line.text), ctypes.byref(size))
-            g32.SelectObject(hdc, old_font)
-            if size.cx > max_w:
-                max_w = size.cx
+            if line.is_divider:
+                text_width = 0
+            else:
+                old_font = g32.SelectObject(hdc, font)
+                size = wintypes.SIZE()
+                g32.GetTextExtentPoint32W(hdc, line.text, len(line.text), ctypes.byref(size))
+                g32.SelectObject(hdc, old_font)
+                text_width = size.cx + line.indent
+                if line.badge or (line.action and line.icon):
+                    text_width += FLYOUT_ACTION_ICON_INDENT
+            if text_width > max_w:
+                max_w = text_width
             total_h += line_height + line.extra_gap_before
         width = min(620, max(360, max_w + 48))
         height = total_h
         return width, height
     finally:
         u32.ReleaseDC(None, hdc)
+
+
+def _fill_rounded_rect(
+    hdc: HDC,
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+    radius: int,
+    fill: int,
+    border: Optional[int] = None,
+) -> None:
+    brush = g32.CreateSolidBrush(fill)
+    pen = g32.CreatePen(0, 1, fill if border is None else border)
+    old_brush = g32.SelectObject(hdc, brush)
+    old_pen = g32.SelectObject(hdc, pen)
+    g32.RoundRect(hdc, left, top, right, bottom, radius, radius)
+    g32.SelectObject(hdc, old_brush)
+    g32.SelectObject(hdc, old_pen)
+    g32.DeleteObject(brush)
+    g32.DeleteObject(pen)
 
 
 def _paint_flyout(hwnd: HWND) -> None:
@@ -1498,36 +1990,61 @@ def _paint_flyout(hwnd: HWND) -> None:
 
     # Windows 11 shell-like dark card. The popup itself is globally
     # translucent and additionally asks DWM for an acrylic backdrop.
-    bg_brush = g32.CreateSolidBrush(rgb((31, 31, 34)))
-    border_pen = g32.CreatePen(0, 1, rgb((72, 74, 82)))
-    old_brush = g32.SelectObject(memory_dc, bg_brush)
-    old_pen = g32.SelectObject(memory_dc, border_pen)
-    g32.RoundRect(
+    _fill_rounded_rect(
         memory_dc,
         0,
         0,
         width,
         height,
         FLYOUT_CORNER_RADIUS,
-        FLYOUT_CORNER_RADIUS,
+        COLOR_SURFACE,
+        COLOR_SURFACE_BORDER,
     )
-    g32.SelectObject(memory_dc, old_brush)
-    g32.SelectObject(memory_dc, old_pen)
-    g32.DeleteObject(bg_brush)
-    g32.DeleteObject(border_pen)
+    highlight_brush = g32.CreateSolidBrush(_blend(rgb("#FFFFFF"), COLOR_SURFACE_BORDER, 0.20))
+    highlight = wintypes.RECT(
+        FLYOUT_CORNER_RADIUS,
+        1,
+        max(FLYOUT_CORNER_RADIUS + 1, width - FLYOUT_CORNER_RADIUS),
+        2,
+    )
+    u32.FillRect(memory_dc, ctypes.byref(highlight), highlight_brush)
+    g32.DeleteObject(highlight_brush)
 
     g32.SetBkMode(memory_dc, BK_TRANSPARENT)
 
-    title_font = _font_cache.get("Segoe UI Variable Text", 18, FW_BOLD)
-    bold_font = _font_cache.get("Segoe UI Variable Text", 17, FW_BOLD)
-    normal_font = _font_cache.get("Segoe UI Variable Text", 16, FW_NORMAL)
+    title_font = _font_cache.get(_ui_font_family(), 19, FW_BOLD)
+    sub_font = _font_cache.get(_ui_font_family(), 15, FW_NORMAL)
+    bold_font = _font_cache.get(_ui_font_family(), 17, FW_SEMIBOLD)
+    normal_font = _font_cache.get(_ui_font_family(), 16, FW_NORMAL)
+    action_font = _font_cache.get(_ui_font_family(), 16, FW_SEMIBOLD)
+    badge_font = _font_cache.get(_ui_font_family(), 11, FW_BOLD)
+    icon_font = _font_cache.get("Segoe Fluent Icons", 15, FW_NORMAL)
 
     lines = _build_flyout_lines(_runtime.view, getattr(_runtime.settings, "provider_styles", {}))
     rows = _flyout_layout(lines, width)
     hits: list[tuple[int, int, int, int, str]] = []
 
     for left, top, right, bottom, line in rows:
-        row_rect = wintypes.RECT(left, top, right, bottom)
+        if line.is_divider:
+            divider_y = top + (bottom - top) // 2
+            divider_brush = g32.CreateSolidBrush(COLOR_DIVIDER)
+            divider_rect = wintypes.RECT(left + 4, divider_y, right - 4, divider_y + 1)
+            u32.FillRect(memory_dc, ctypes.byref(divider_rect), divider_brush)
+            g32.DeleteObject(divider_brush)
+            continue
+
+        if line.is_highlighted:
+            _fill_rounded_rect(
+                memory_dc,
+                left - 6,
+                top - 2,
+                right + 6,
+                bottom + 2,
+                8,
+                _blend(COLOR_STALE, COLOR_SURFACE, 0.18),
+                _blend(COLOR_STALE, COLOR_SURFACE, 0.38),
+            )
+
         if line.action:
             hovered = getattr(_runtime, "flyout_hover", "") == line.action
             chip = wintypes.RECT(
@@ -1536,17 +2053,118 @@ def _paint_flyout(hwnd: HWND) -> None:
                 right + FLYOUT_ACTION_INSET - 8,
                 bottom - 2,
             )
-            brush = g32.CreateSolidBrush(rgb((52, 54, 62) if hovered else (40, 42, 49)))
-            pen = g32.CreatePen(0, 1, rgb((96, 99, 110) if hovered else (66, 68, 76)))
-            old_brush = g32.SelectObject(memory_dc, brush)
-            old_pen = g32.SelectObject(memory_dc, pen)
-            g32.RoundRect(memory_dc, chip.left, chip.top, chip.right, chip.bottom, 8, 8)
-            g32.SelectObject(memory_dc, old_brush)
-            g32.SelectObject(memory_dc, old_pen)
-            g32.DeleteObject(brush)
-            g32.DeleteObject(pen)
+            if line.tone == "primary":
+                fill = COLOR_ACTION_PRIMARY_HOVER if hovered else COLOR_ACTION_PRIMARY
+                border = fill
+                text_color = COLOR_ACTION_PRIMARY_TEXT
+            elif line.tone == "danger":
+                fill = COLOR_DANGER_BG_HOVER if hovered else COLOR_ACTION_BG
+                border = COLOR_DANGER if hovered else COLOR_DANGER_BORDER
+                text_color = COLOR_DANGER
+            else:
+                fill = COLOR_ACTION_BG_HOVER if hovered else COLOR_ACTION_BG
+                border = COLOR_ACTION_BORDER_HOVER if hovered else COLOR_ACTION_BORDER
+                text_color = COLOR_TEXT_PRIMARY
+            _fill_rounded_rect(
+                memory_dc,
+                chip.left,
+                chip.top,
+                chip.right,
+                chip.bottom,
+                8,
+                fill,
+                border,
+            )
+            if line.icon:
+                old_icon_font = g32.SelectObject(memory_dc, icon_font)
+                g32.SetTextColor(memory_dc, text_color)
+                icon_rect = wintypes.RECT(
+                    chip.left + 10,
+                    top,
+                    chip.left + FLYOUT_ACTION_ICON_INDENT,
+                    bottom,
+                )
+                u32.DrawTextW(
+                    memory_dc,
+                    line.icon,
+                    -1,
+                    ctypes.byref(icon_rect),
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                )
+                g32.SelectObject(memory_dc, old_icon_font)
+            old_font = g32.SelectObject(memory_dc, action_font)
+            g32.SetTextColor(memory_dc, text_color)
+            label_rect = wintypes.RECT(
+                chip.left + FLYOUT_ACTION_ICON_INDENT,
+                top,
+                chip.right - 8,
+                bottom,
+            )
+            u32.DrawTextW(
+                memory_dc,
+                line.text,
+                -1,
+                ctypes.byref(label_rect),
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+            )
+            g32.SelectObject(memory_dc, old_font)
             hits.append((chip.left, top, chip.right, bottom, line.action))
-        font = title_font if line.is_header else bold_font if line.is_bold else normal_font
+            continue
+
+        text_left = left + line.indent
+        if line.badge:
+            badge_top = top + (bottom - top - FLYOUT_BADGE_SIZE) // 2
+            _fill_rounded_rect(
+                memory_dc,
+                left,
+                badge_top,
+                left + FLYOUT_BADGE_SIZE,
+                badge_top + FLYOUT_BADGE_SIZE,
+                FLYOUT_BADGE_SIZE,
+                line.badge_color,
+            )
+            old_badge_font = g32.SelectObject(memory_dc, badge_font)
+            g32.SetTextColor(memory_dc, COLOR_ACTION_PRIMARY_TEXT)
+            badge_rect = wintypes.RECT(
+                left,
+                badge_top,
+                left + FLYOUT_BADGE_SIZE,
+                badge_top + FLYOUT_BADGE_SIZE,
+            )
+            u32.DrawTextW(
+                memory_dc,
+                line.badge,
+                -1,
+                ctypes.byref(badge_rect),
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            )
+            g32.SelectObject(memory_dc, old_badge_font)
+            text_left = left + FLYOUT_BADGE_SIZE + 8
+
+        text_right = right - 4
+        if line.status_color:
+            dot_top = top + (bottom - top - DOT_DIAMETER) // 2
+            _fill_rounded_rect(
+                memory_dc,
+                right - DOT_DIAMETER - 4,
+                dot_top,
+                right - 4,
+                dot_top + DOT_DIAMETER,
+                DOT_DIAMETER,
+                line.status_color,
+            )
+            text_right = right - DOT_DIAMETER - 12
+
+        font = (
+            title_font
+            if line.is_header
+            else sub_font
+            if line.is_subheader
+            else bold_font
+            if line.is_bold
+            else normal_font
+        )
+        row_rect = wintypes.RECT(text_left, top, text_right, bottom)
         old_font = g32.SelectObject(memory_dc, font)
         g32.SetTextColor(memory_dc, line.color)
         u32.DrawTextW(memory_dc, line.text, -1, ctypes.byref(row_rect), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX)
@@ -1612,9 +2230,9 @@ _flyout_wndproc_ref: Optional[WNDPROC] = None
 
 
 def _acrylic_gradient_color(
-    red: int = 28,
-    green: int = 29,
-    blue: int = 32,
+    red: int = 27,
+    green: int = 26,
+    blue: int = 34,
     alpha: int = 204,
 ) -> int:
     """Pack an acrylic tint as AABBGGRR for AccentPolicy."""
@@ -1653,7 +2271,7 @@ def _apply_flyout_visual_effects(hwnd: HWND) -> bool:
             pass
 
     acrylic_enabled = False
-    composition = getattr(u32, "SetWindowCompositionAttribute", None)
+    composition = getattr(u32, "SetWindowCompositionAttribute", None) if FLYOUT_USE_ACRYLIC else None
     if composition is not None:
         try:
             try:
@@ -1678,7 +2296,7 @@ def _apply_flyout_visual_effects(hwnd: HWND) -> bool:
 
     # Newer Windows builds can provide the shell transient-window backdrop even
     # when the older AccentPolicy acrylic call is unavailable.
-    if not acrylic_enabled and dwm_set is not None:
+    if FLYOUT_USE_ACRYLIC and not acrylic_enabled and dwm_set is not None:
         try:
             backdrop = INT(DWMSBT_TRANSIENTWINDOW)
             acrylic_enabled = (
@@ -1705,30 +2323,36 @@ def _apply_flyout_visual_effects(hwnd: HWND) -> bool:
 
 def _init_tooltip(hwnd: HWND) -> None:
     """Create the custom translucent Windows-style hover flyout."""
-    global _flyout_wndproc_ref
+    global _flyout_wndproc_ref, _flyout_class_registered
     if _runtime is None or not hwnd:
+        return
+    existing = getattr(_runtime, "popup_hwnd", None)
+    if existing and u32.IsWindow(existing):
         return
     try:
         instance = k32.GetModuleHandleW(None)
         class_name = "QTrackerHoverFlyoutV2"
-        _flyout_wndproc_ref = WNDPROC(_flyout_wnd_proc)
+        if _flyout_wndproc_ref is None:
+            _flyout_wndproc_ref = WNDPROC(_flyout_wnd_proc)
 
-        window_class = WNDCLASSEX()
-        window_class.cbSize = ctypes.sizeof(WNDCLASSEX)
-        window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW
-        window_class.lpfnWndProc = _flyout_wndproc_ref
-        window_class.hInstance = instance
-        window_class.hCursor = u32.LoadCursorW(None, IDC_ARROW)
-        window_class.hbrBackground = None
-        window_class.lpszClassName = class_name
-        if not u32.RegisterClassExW(ctypes.byref(window_class)):
-            get_err = getattr(k32, "GetLastError", ctypes.get_last_error)
-            if get_err() != ERROR_CLASS_ALREADY_EXISTS:
-                logger.warning(
-                    "_init_tooltip: hover flyout class registration failed with %s",
-                    get_err(),
-                )
-                return
+        if not _flyout_class_registered:
+            window_class = WNDCLASSEX()
+            window_class.cbSize = ctypes.sizeof(WNDCLASSEX)
+            window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW
+            window_class.lpfnWndProc = _flyout_wndproc_ref
+            window_class.hInstance = instance
+            window_class.hCursor = u32.LoadCursorW(None, IDC_ARROW)
+            window_class.hbrBackground = None
+            window_class.lpszClassName = class_name
+            if not u32.RegisterClassExW(ctypes.byref(window_class)):
+                get_err = getattr(k32, "GetLastError", ctypes.get_last_error)
+                if get_err() != ERROR_CLASS_ALREADY_EXISTS:
+                    logger.warning(
+                        "_init_tooltip: hover flyout class registration failed with %s",
+                        get_err(),
+                    )
+                    return
+            _flyout_class_registered = True
 
         get_parent = getattr(u32, "GetParent", None)
         owner = get_parent(hwnd) if get_parent is not None else None
@@ -1859,8 +2483,8 @@ def _draw_tooltip_content(hdc: HDC, rectangle: wintypes.RECT) -> None:
     """Draw the translucent tooltip card with per-quota emphasis."""
     if _runtime is None or not hdc:
         return
-    background = g32.CreateSolidBrush(rgb((22, 22, 25)))
-    border = g32.CreatePen(0, 1, rgb((60, 62, 68)))
+    background = g32.CreateSolidBrush(rgb((23, 22, 29)))
+    border = g32.CreatePen(0, 1, COLOR_SURFACE_BORDER)
     old_brush = g32.SelectObject(hdc, background)
     old_pen = g32.SelectObject(hdc, border)
     g32.RoundRect(
@@ -1880,9 +2504,9 @@ def _draw_tooltip_content(hdc: HDC, rectangle: wintypes.RECT) -> None:
     provider_styles = getattr(_runtime.settings, "provider_styles", {}) if hasattr(_runtime, "settings") else {}
     lines = _build_flyout_lines(_runtime.view, provider_styles)
     g32.SetBkMode(hdc, BK_TRANSPARENT)
-    title_font = _font_cache.get("Segoe UI", 15, FW_BOLD)
-    bold_font = _font_cache.get("Segoe UI", 13, FW_BOLD)
-    normal_font = _font_cache.get("Segoe UI", 13, FW_NORMAL)
+    title_font = _font_cache.get(_ui_font_family(), 15, FW_BOLD)
+    bold_font = _font_cache.get(_ui_font_family(), 13, FW_SEMIBOLD)
+    normal_font = _font_cache.get(_ui_font_family(), 13, FW_NORMAL)
     y = rectangle.top + 8
     content_left = rectangle.left + 14
     content_right = rectangle.right - 14
@@ -1898,8 +2522,8 @@ def _draw_tooltip_content(hdc: HDC, rectangle: wintypes.RECT) -> None:
                 min(rectangle.right - 5, content_right + 6),
                 y + line_height + 2,
             )
-            brush = g32.CreateSolidBrush(rgb((68, 49, 21)))
-            pen = g32.CreatePen(0, 1, rgb((104, 77, 35)))
+            brush = g32.CreateSolidBrush(_blend(COLOR_STALE, COLOR_SURFACE, 0.20))
+            pen = g32.CreatePen(0, 1, _blend(COLOR_STALE, COLOR_SURFACE, 0.40))
             old_brush = g32.SelectObject(hdc, brush)
             old_pen = g32.SelectObject(hdc, pen)
             g32.RoundRect(hdc, highlight.left, highlight.top, highlight.right, highlight.bottom, 8, 8)
@@ -2041,6 +2665,14 @@ def _wnd_proc(hwnd: HWND, message: int, wparam: int, lparam: int) -> int:
         if message == WM_RBUTTONDOWN:
             _show_menu(hwnd)
             return 0
+        if message == WM_QUERYENDSESSION:
+            return 1
+        if message == WM_ENDSESSION:
+            if wparam:
+                _runtime.session_ending = True
+                _runtime.shutting_down = True
+                u32.PostQuitMessage(0)
+            return 0
         if message == WM_CLOSE:
             _runtime.shutting_down = True
             _uninstall_shell_event_hook()
@@ -2061,7 +2693,10 @@ def _wnd_proc(hwnd: HWND, message: int, wparam: int, lparam: int) -> int:
             return 0
         if message == WM_DESTROY:
             _uninstall_shell_event_hook()
-            _font_cache.cleanup()
+            if getattr(_runtime, "shutting_down", False) or getattr(
+                _runtime, "session_ending", False
+            ):
+                _font_cache.cleanup()
             if getattr(_runtime, "popup_hwnd", None):
                 destroy_win = getattr(u32, "DestroyWindow", None)
                 if destroy_win is not None:
@@ -2112,7 +2747,7 @@ def _create_taskbar_child(
 
 
 def _create_window(max_retries: int = 30, retry_delay: float = 0.5) -> bool:
-    global _wndproc_ref, _background_brush
+    global _wndproc_ref, _background_brush, _window_class_registered
     if _runtime is None:
         return False
     if _runtime.hwnd:
@@ -2139,22 +2774,25 @@ def _create_window(max_retries: int = 30, retry_delay: float = 0.5) -> bool:
         return False
     instance = k32.GetModuleHandleW(None)
     class_name = "QTrackerTaskbarV1"
-    _wndproc_ref = WNDPROC(_wnd_proc)
+    if _wndproc_ref is None:
+        _wndproc_ref = WNDPROC(_wnd_proc)
     if _background_brush is None:
         _background_brush = g32.CreateSolidBrush(COLORKEY_RGB)
-    window_class = WNDCLASSEX()
-    window_class.cbSize = ctypes.sizeof(WNDCLASSEX)
-    window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS
-    window_class.lpfnWndProc = _wndproc_ref
-    window_class.hInstance = instance
-    window_class.hCursor = u32.LoadCursorW(None, IDC_ARROW)
-    window_class.hbrBackground = _background_brush
-    window_class.lpszClassName = class_name
-    if not u32.RegisterClassExW(ctypes.byref(window_class)):
-        get_err = getattr(k32, "GetLastError", ctypes.get_last_error)
-        if get_err() != ERROR_CLASS_ALREADY_EXISTS:
-            logger.warning("_create_window: RegisterClassExW failed with %s", get_err())
-            return False
+    if not _window_class_registered:
+        window_class = WNDCLASSEX()
+        window_class.cbSize = ctypes.sizeof(WNDCLASSEX)
+        window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS
+        window_class.lpfnWndProc = _wndproc_ref
+        window_class.hInstance = instance
+        window_class.hCursor = u32.LoadCursorW(None, IDC_ARROW)
+        window_class.hbrBackground = _background_brush
+        window_class.lpszClassName = class_name
+        if not u32.RegisterClassExW(ctypes.byref(window_class)):
+            get_err = getattr(k32, "GetLastError", ctypes.get_last_error)
+            if get_err() != ERROR_CLASS_ALREADY_EXISTS:
+                logger.warning("_create_window: RegisterClassExW failed with %s", get_err())
+                return False
+        _window_class_registered = True
     _runtime.hwnd = _create_taskbar_child(
         instance,
         class_name,
@@ -2165,12 +2803,15 @@ def _create_window(max_retries: int = 30, retry_delay: float = 0.5) -> bool:
         get_err = getattr(k32, "GetLastError", ctypes.get_last_error)
         logger.warning("_create_window: _create_taskbar_child failed with %s", get_err())
         return False
+    # A new child HWND starts at its creation geometry; force the next
+    # _reposition pass to apply the cached taskbar position.
+    _runtime.last_position = None
     if hasattr(u32, "ChangeWindowMessageFilterEx") and WM_TASKBARCREATED:
         try:
             u32.ChangeWindowMessageFilterEx(_runtime.hwnd, WM_TASKBARCREATED, MSGFLT_ALLOW, None)
         except (AttributeError, OSError):
             pass
-    u32.SetLayeredWindowAttributes(_runtime.hwnd, COLORKEY_RGB, 0, LWA_COLORKEY)
+    u32.SetLayeredWindowAttributes(_runtime.hwnd, _overlay_color_key, 0, LWA_COLORKEY)
     _init_tooltip(_runtime.hwnd)
     _reposition(_runtime.hwnd)
     u32.SetTimer(
@@ -2198,9 +2839,14 @@ def _ensure_taskbar_window() -> bool:
     taskbar = u32.FindWindowW("Shell_TrayWnd", None)
     hwnd = _runtime.hwnd
     if hwnd and u32.IsWindow(hwnd) and taskbar and u32.GetParent(hwnd) == taskbar:
+        # Explorer may have recreated the taskbar with a different width or
+        # notification-area geometry. Re-anchor even when the parent is valid.
+        _reposition(hwnd)
+        _ensure_overlay_above_taskbar(hwnd)
         return True
     if hwnd:
         _runtime.hwnd = None
+        _runtime.last_position = None
         if u32.IsWindow(hwnd):
             u32.DestroyWindow(hwnd)
     return _create_window(max_retries=1, retry_delay=0)
@@ -2224,36 +2870,61 @@ def run_taskbar(
     )
     reconnect_timer = None
     try:
-        created = _create_window(max_retries=10, retry_delay=0.2)
+        try:
+            created = _create_window(max_retries=10, retry_delay=0.2)
+        except Exception:
+            logger.exception("Initial taskbar window creation failed")
+            created = False
         logger.info("_create_window initial result: %s (hwnd: %s)", created, _runtime.hwnd if _runtime else None)
         # A thread timer is not owned by the taskbar child, so it survives when
         # Explorer destroys and replaces Shell_TrayWnd during login or restart.
         reconnect_timer = u32.SetTimer(None, 0, SHELL_RECONNECT_INTERVAL_MS, None)
 
         message = wintypes.MSG()
+        message_errors = 0
         while True:
             result = u32.GetMessageW(ctypes.byref(message), None, 0, 0)
-            if result <= 0:
-                logger.info("GetMessageW exited with result: %s, msg: %s", result, message.message)
-                break
+            if result == 0:
+                logger.info("Taskbar message loop exited")
+                return 0
+            if result < 0:
+                if _runtime is not None and (_runtime.shutting_down or _runtime.session_ending):
+                    logger.info("Taskbar message loop ended for shutdown")
+                    return 0
+                message_errors += 1
+                logger.warning(
+                    "GetMessageW failed (%s), recovery attempt %d", result, message_errors
+                )
+                if message_errors >= 5:
+                    logger.error("Taskbar message loop failed repeatedly; restarting the UI")
+                    return 1
+                time.sleep(1.0)
+                try:
+                    _ensure_taskbar_window()
+                except Exception:
+                    logger.exception("Taskbar recovery failed")
+                continue
+            message_errors = 0
             if (
                 reconnect_timer
                 and message.message == WM_TIMER
                 and message.wParam == reconnect_timer
             ):
-                _ensure_taskbar_window()
+                try:
+                    _ensure_taskbar_window()
+                except Exception:
+                    logger.exception("Taskbar reconnect tick failed")
 
             u32.TranslateMessage(ctypes.byref(message))
             u32.DispatchMessageW(ctypes.byref(message))
-        return 0
     finally:
         if reconnect_timer:
             u32.KillTimer(None, reconnect_timer)
             reconnect_timer = None
         _font_cache.cleanup()
-        if _background_brush:
-            g32.DeleteObject(_background_brush)
-            _background_brush = None
+        # The window class keeps its background brush handle for the lifetime
+        # of the process; do not free it while the class may be re-registered
+        # or reused after a UI restart.
         _runtime = None
 
 

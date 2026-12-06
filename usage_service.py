@@ -17,8 +17,7 @@ from quota_models import (
     apply_monotonic_guard,
     utc_now_iso,
 )
-from quota_sources import AgyQuotaSource, CodexQuotaSource
-from openai_platform_billing import OpenAIPlatformQuotaSource
+from quota_sources import AgyQuotaSource, CodexQuotaSource, OpenCodeGoQuotaSource
 from state_store import AtomicStateStore, get_store
 
 
@@ -33,6 +32,7 @@ TTL_SECONDS = {
 PROVIDER_NAMES = {
     "agy": "Antigravity",
     "codex": "ChatGPT",
+    "opencode_go": "OpenCode Go",
     "openai_platform": "OpenAI API",
 }
 
@@ -354,8 +354,8 @@ def get_service() -> UsageService:
             {
                 "agy": AgyQuotaSource(),
                 "codex": CodexQuotaSource(),
-                "openai_platform": OpenAIPlatformQuotaSource(),
-                # Gemini intentionally omitted: Q-Tracker runs only AGY + Codex/ChatGPT.
+                "opencode_go": OpenCodeGoQuotaSource(),
+                # Gemini and OpenAI Platform are intentionally omitted.
             },
             scanner=CodexUsageScanner(),
         )

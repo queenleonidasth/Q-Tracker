@@ -90,7 +90,7 @@ def configure_gui(parent=None) -> bool:
 
     root = tk.Tk() if parent is None else tk.Toplevel(parent)
     root.title("Q-Tracker - OpenAI Platform")
-    root.configure(bg="#171B22")
+    root.configure(bg="#1C1B24")
     root.geometry("570x305")
     root.resizable(False, False)
     root.attributes("-topmost", True)
@@ -103,8 +103,8 @@ def configure_gui(parent=None) -> bool:
         tk.Label(
             root,
             text="Windows keyring is not installed.",
-            bg="#171B22",
-            fg="#E3E5EA",
+            bg="#1C1B24",
+            fg="#F4EDE1",
             font=("Segoe UI", 11),
             padx=24,
             pady=24,
@@ -113,22 +113,22 @@ def configure_gui(parent=None) -> bool:
         root.mainloop()
         return False
 
-    frame = tk.Frame(root, bg="#171B22", padx=22, pady=18)
+    frame = tk.Frame(root, bg="#1C1B24", padx=22, pady=18)
     frame.pack(fill="both", expand=True)
 
     tk.Label(
         frame,
         text="OpenAI Platform Credentials",
-        bg="#171B22",
-        fg="#E3E5EA",
+        bg="#1C1B24",
+        fg="#F4EDE1",
         font=("Segoe UI", 15, "bold"),
         anchor="w",
     ).pack(fill="x")
     tk.Label(
         frame,
         text="Stored in Windows Credential Manager, not Q-Tracker configuration.",
-        bg="#171B22",
-        fg="#B9BEC8",
+        bg="#1C1B24",
+        fg="#C8BBA8",
         font=("Segoe UI", 9),
         anchor="w",
         wraplength=520,
@@ -137,24 +137,24 @@ def configure_gui(parent=None) -> bool:
     tk.Label(
         frame,
         text="Organization Admin API Key (official usage and costs)",
-        bg="#171B22",
-        fg="#E3E5EA",
+        bg="#1C1B24",
+        fg="#F4EDE1",
         font=("Segoe UI", 10),
         anchor="w",
     ).pack(fill="x")
-    admin = tk.Entry(frame, width=64, show="", bg="#20242C", fg="#E3E5EA", insertbackground="#E3E5EA")
+    admin = tk.Entry(frame, width=64, show="", bg="#27242F", fg="#F4EDE1", insertbackground="#F4EDE1")
     admin.insert(0, masked(read(ADMIN_ACCOUNT)))
     admin.pack(fill="x", pady=(2, 8))
 
     tk.Label(
         frame,
         text="Legacy API Key (optional, unsupported credit-grants fallback)",
-        bg="#171B22",
-        fg="#E3E5EA",
+        bg="#1C1B24",
+        fg="#F4EDE1",
         font=("Segoe UI", 10),
         anchor="w",
     ).pack(fill="x")
-    legacy = tk.Entry(frame, width=64, show="", bg="#20242C", fg="#E3E5EA", insertbackground="#E3E5EA")
+    legacy = tk.Entry(frame, width=64, show="", bg="#27242F", fg="#F4EDE1", insertbackground="#F4EDE1")
     legacy.insert(0, masked(read(LEGACY_ACCOUNT)))
     legacy.pack(fill="x", pady=(2, 4))
 
@@ -175,11 +175,11 @@ def configure_gui(parent=None) -> bool:
         text="Show keys",
         variable=show,
         command=toggle_show,
-        bg="#171B22",
-        fg="#B9BEC8",
-        activebackground="#171B22",
-        activeforeground="#E3E5EA",
-        selectcolor="#20242C",
+        bg="#1C1B24",
+        fg="#C8BBA8",
+        activebackground="#1C1B24",
+        activeforeground="#F4EDE1",
+        selectcolor="#27242F",
         highlightthickness=0,
         anchor="w",
     )
@@ -187,14 +187,14 @@ def configure_gui(parent=None) -> bool:
     tk.Label(
         frame,
         text="Leave fields blank to keep existing keys. The legacy endpoint may return HTTP 401.",
-        bg="#171B22",
-        fg="#AEB4C0",
+        bg="#1C1B24",
+        fg="#C8BBA8",
         font=("Segoe UI", 9),
         anchor="w",
         wraplength=520,
     ).pack(fill="x", pady=(2, 10))
 
-    btn_row = tk.Frame(frame, bg="#171B22")
+    btn_row = tk.Frame(frame, bg="#1C1B24")
     btn_row.pack(fill="x", side="bottom")
 
     def save() -> None:
@@ -224,9 +224,9 @@ def configure_gui(parent=None) -> bool:
         btn_row,
         text="Save & Refresh",
         command=save,
-        bg="#DEB562",
-        fg="#171B22",
-        activebackground="#E8C378",
+        bg="#E8C98C",
+        fg="#1C1B24",
+        activebackground="#F2D9A6",
         relief="flat",
         padx=14,
         pady=6,

@@ -3,13 +3,13 @@
 from PyInstaller.utils.hooks import collect_submodules
 
 
-hiddenimports = collect_submodules("pystray")
+hiddenimports = collect_submodules("pystray") + ["dwrite_taskbar"]
 
 a = Analysis(
     ["app.py"],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[("assets/fonts", "assets/fonts")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

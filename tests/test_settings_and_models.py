@@ -80,10 +80,13 @@ def test_settings_recovers_invalid_json_with_safe_defaults(tmp_path):
     settings = Settings.load(path)
 
     assert settings.refresh_interval_seconds == 60
-    assert settings.enabled_providers == ("agy", "codex", "openai_platform")
-    assert settings.provider_styles["agy"]["color"] == "#F4C76B"
-    assert settings.provider_styles["codex"]["color"] == "#F4C76B"
+    assert settings.enabled_providers == ("codex", "opencode_go")
+    assert settings.auto_start is True
+    assert settings.provider_styles["agy"]["color"] == "#D9B26A"
+    assert settings.provider_styles["codex"]["color"] == "#F6DFA6"
+    assert settings.provider_styles["openai_platform"]["color"] == "#7C93E8"
     assert settings.provider_styles["openai_platform"]["display_name"] == "OpenAI API"
+    assert settings.display["taskbar_text_color"] == "#FFFFFF"
     assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
 
 

@@ -7,12 +7,16 @@ build/
 dist/
 
 # Runtime data (user-specific, regenerated)
-data/token_usage.json
-data/config.json
-data/.token_usage.lock
-data/.token_usage.json.lock
-data/.instance.lock
-data/logs/
+data/
+preview-data/
+preview-shots/
+
+# Build / calibration scratch
+_fonttmp/
+_sdkheaders/
+_opencode_src/
+tools/
+
 
 # Logs
 *.log

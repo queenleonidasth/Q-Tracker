@@ -11,25 +11,39 @@ from typing import Any
 
 
 DEFAULT_PROVIDER_STYLES = {
-    "agy": {"display_name": "Antigravity", "color": "#F4C76B", "icon": "A"},
-    "codex": {"display_name": "ChatGPT", "color": "#F4C76B", "icon": "C"},
-    "openai_platform": {"display_name": "OpenAI API", "color": "#F4C76B", "icon": "$"},
+    "agy": {"display_name": "Antigravity", "color": "#D9B26A", "icon": "A"},
+    "codex": {"display_name": "ChatGPT", "color": "#F6DFA6", "icon": "C"},
+    "opencode_go": {"display_name": "OpenCode Go", "color": "#F6DFA6", "icon": "G"},
+    "openai_platform": {"display_name": "OpenAI API", "color": "#7C93E8", "icon": "$"},
     # Gemini provider intentionally omitted; Antigravity already covers the requested Google quota surface.
 }
 
-DEFAULT_ENABLED_PROVIDERS = ("agy", "codex", "openai_platform")
+# Values written by earlier builds are treated as "not customised" so existing
+# installs pick up the wallpaper-derived palette once.
+LEGACY_DEFAULT_PROVIDER_COLORS = {
+    "agy": {"#F4C76B", "#D9B26A"},
+    "codex": {"#F4C76B", "#4ADE9A", "#E8C98C", "#F6DFA6"},
+    "opencode_go": {"#E09A7A", "#E8C98C", "#F6DFA6"},
+    "openai_platform": {"#F4C76B", "#4D9FFF", "#7C93E8"},
+}
+LEGACY_DEFAULT_FONT_NAMES = frozenset(
+    {"Segoe UI Variable Display", "Segoe UI Variable Text", "Poppins", "Inter"}
+)
+
+DEFAULT_ENABLED_PROVIDERS = ("codex", "opencode_go")
 
 TASKBAR_WINDOW_IDS = frozenset(
-    {"session", "weekly", "monthly", "code_review", "pro", "flash", "flash_lite"}
+    {"rolling", "session", "weekly", "monthly", "code_review", "pro", "flash", "flash_lite"}
 )
 
 DEFAULT_DISPLAY = {
     "font_size": 18,
-    "font_name": "Segoe UI Variable Display",
+    "font_name": "Segoe UI Variable Text",
     "separator_color": [180, 180, 200],
     "width": 460,
     "update_interval_ms": 1_000,
     "show_percent_left": True,
+    "taskbar_text_color": "#FFFFFF",
     "taskbar_windows": {},
 }
 
@@ -66,12 +80,13 @@ class Settings:
     display: dict[str, Any]
     provider_styles: dict[str, dict[str, Any]]
     config_path: Path
+    auto_start: bool = True
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
         path = Path(path)
         try:
-            raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
             if not isinstance(raw, dict):
                 raw = {}
         except (OSError, json.JSONDecodeError):
@@ -104,6 +119,12 @@ class Settings:
                 if provider_id in styles and isinstance(data, dict):
                     for key in ("color", "icon", "display_name"):
                         if data.get(key) not in (None, ""):
+                            if (
+                                key == "color"
+                                and str(data[key]).upper()
+                                in LEGACY_DEFAULT_PROVIDER_COLORS.get(provider_id, set())
+                            ):
+                                continue
                             styles[provider_id][key] = data[key]
 
         enabled_raw = raw.get("enabled_providers")
@@ -111,8 +132,10 @@ class Settings:
             enabled = tuple(
                 provider_id
                 for provider_id in (str(value).strip().lower() for value in enabled_raw)
-                if provider_id in styles
+                if provider_id in styles and provider_id != "openai_platform"
             )
+            if "opencode_go" not in enabled:
+                enabled = enabled + ("opencode_go",)
         else:
             enabled = DEFAULT_ENABLED_PROVIDERS
         if not enabled:
@@ -122,12 +145,24 @@ class Settings:
         raw_display = raw.get("display")
         if isinstance(raw_display, dict):
             display.update({key: value for key, value in raw_display.items() if key in display})
+        if str(display.get("font_name", "")).strip() in LEGACY_DEFAULT_FONT_NAMES:
+            display["font_name"] = "Segoe UI Variable Text"
         display["font_size"] = _clamp_int(display.get("font_size"), 8, 36, 18)
         display["width"] = _clamp_int(display.get("width"), 240, 1_200, 460)
         display["update_interval_ms"] = _clamp_int(
             display.get("update_interval_ms"), 500, 60_000, 1_000
         )
         display["show_percent_left"] = bool(display.get("show_percent_left", True))
+        text_color = str(display.get("taskbar_text_color", "")).strip().lstrip("#")
+        if len(text_color) != 6:
+            display["taskbar_text_color"] = "#FFFFFF"
+        else:
+            try:
+                int(text_color, 16)
+            except ValueError:
+                display["taskbar_text_color"] = "#FFFFFF"
+            else:
+                display["taskbar_text_color"] = f"#{text_color.upper()}"
 
         raw_taskbar_windows = display.get("taskbar_windows")
         clean_taskbar_windows: dict[str, tuple[str, ...]] = {}
@@ -152,15 +187,22 @@ class Settings:
             display=display,
             provider_styles=styles,
             config_path=path,
+            auto_start=bool(raw.get("auto_start", True)),
         )
         _atomic_json_write(path, settings.to_dict())
         return settings
 
+    def save(self) -> None:
+        _atomic_json_write(self.config_path, self.to_dict())
+
     def to_dict(self) -> dict[str, Any]:
         providers = {
-            {"agy": "AGY", "codex": "Codex", "gemini": "Gemini"}.get(
-                provider_id, provider_id.title()
-            ): {
+            {
+                "agy": "AGY",
+                "codex": "Codex",
+                "gemini": "Gemini",
+                "opencode_go": "OpenCode Go",
+            }.get(provider_id, provider_id.title()): {
                 key: value
                 for key, value in style.items()
                 if key in {"color", "icon", "display_name"}
@@ -170,6 +212,7 @@ class Settings:
         return {
             "schema_version": 1,
             "refresh_interval_seconds": self.refresh_interval_seconds,
+            "auto_start": self.auto_start,
             "enabled_providers": list(self.enabled_providers),
             "notifications": {"thresholds": list(self.notification_thresholds)},
             "providers": providers,
